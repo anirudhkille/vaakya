@@ -38,7 +38,7 @@ export const grepTool: Tool<typeof grepSchema> = {
     "Search file contents with a regular expression and return path:line: text. Narrow the search with glob (e.g. **/*.ts) instead of grepping everything.",
   schema: grepSchema,
   async run(input, ctx: ToolContext): Promise<ToolResult> {
-    const base = resolveInside(ctx.root, input.path ?? ".");
+    const base = await resolveInside(ctx.root, input.path ?? ".");
 
     let regex: RegExp;
     try {

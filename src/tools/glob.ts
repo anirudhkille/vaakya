@@ -27,7 +27,7 @@ export const globTool: Tool<typeof globSchema> = {
     "Find files by glob pattern (e.g. src/**/*.ts). node_modules and .git are skipped. Prefer this over listing directories recursively.",
   schema: globSchema,
   async run(input, ctx: ToolContext): Promise<ToolResult> {
-    const base = resolveInside(ctx.root, input.path ?? ".");
+    const base = await resolveInside(ctx.root, input.path ?? ".");
     assertRelativePattern(input.pattern);
 
     const limit = input.limit ?? DEFAULT_LIMIT;

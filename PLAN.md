@@ -35,11 +35,11 @@
 ## Phase 4 — Safety
 
 - [x] Project-root path restriction (lexical, shared by every file tool)
-- [ ] Symlink-safe root restriction (`realpath`)
-- [ ] Permission prompts
-- [ ] Diff before edit
-- [ ] Ctrl+C cancel with `AbortController`
-- [ ] Plan mode
+- [x] Symlink-safe root restriction (`realpath`)
+- [x] Permission prompts
+- [x] Diff before edit
+- [x] Ctrl+C cancel with `AbortController`
+- [x] Plan mode
 
 ## Phase 5 — Context
 

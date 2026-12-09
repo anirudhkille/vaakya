@@ -3,6 +3,7 @@
 import { mkdir, stat, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { z } from "zod";
+import { describeWrite } from "./diff";
 import { displayPath, resolveInside } from "./paths";
 import type { Tool, ToolContext, ToolResult } from "./types";
 
@@ -16,8 +17,12 @@ export const writeFileTool: Tool<typeof writeFileSchema> = {
   description:
     "Create or replace a file with the given contents. Use edit_file for small changes to an existing file; this tool overwrites it entirely.",
   schema: writeFileSchema,
+  mutating: true,
+  preview(input): string | undefined {
+    return describeWrite(input.content);
+  },
   async run(input, ctx: ToolContext): Promise<ToolResult> {
-    const target = resolveInside(ctx.root, input.path);
+    const target = await resolveInside(ctx.root, input.path);
     const display = displayPath(ctx.root, target);
 
     let existed = false;

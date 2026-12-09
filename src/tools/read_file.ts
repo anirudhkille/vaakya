@@ -29,7 +29,7 @@ export const readFileTool: Tool<typeof readFileSchema> = {
     "Read a UTF-8 text file and return it with line numbers. Use offset/limit to page through large files.",
   schema: readFileSchema,
   async run(input, ctx: ToolContext): Promise<ToolResult> {
-    const target = resolveInside(ctx.root, input.path);
+    const target = await resolveInside(ctx.root, input.path);
 
     let size: number;
     try {

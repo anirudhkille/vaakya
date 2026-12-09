@@ -4,6 +4,7 @@
 import { z } from "zod";
 import { INVALID_TOOL_INPUT, type ToolSpec } from "../agent/provider";
 import { bashTool } from "./bash";
+import { summarizeInput } from "./summary";
 import { editFileTool } from "./edit_file";
 import { globTool } from "./glob";
 import { grepTool } from "./grep";
@@ -70,6 +71,33 @@ export class ToolRegistry {
       };
     }
 
+    if (tool.mutating) {
+      if (!ctx.approve) {
+        return {
+          content: `Permission denied: ${name} changes the workspace, and this session cannot ask for approval.`,
+          isError: true,
+        };
+      }
+      let preview: string | undefined;
+      try {
+        preview = await tool.preview?.(parsed.data as never, ctx);
+      } catch {
+        preview = undefined;
+      }
+      const approved = await ctx.approve({
+        tool: name,
+        summary: summarizeInput(parsed.data),
+        preview,
+        signal: ctx.signal,
+      });
+      if (!approved) {
+        return {
+          content: `The user denied permission to run ${name}. Do not retry the same action; ask them how they want to proceed.`,
+          isError: true,
+        };
+      }
+    }
+
     try {
       return await tool.run(parsed.data as never, ctx);
     } catch (error) {
@@ -82,14 +110,17 @@ export class ToolRegistry {
   }
 }
 
+/** Tools that only read the workspace. */
+export const READ_ONLY_TOOLS: AnyTool[] = [readFileTool, listDirTool, globTool, grepTool];
+
+/** Tools that write files or run commands, and therefore need approval. */
+export const MUTATING_TOOLS: AnyTool[] = [writeFileTool, editFileTool, bashTool];
+
+export interface RegistryOptions {
+  /** Plan mode: advertise only the read-only tools. */
+  readOnly?: boolean;
+}
+
 /** Tools available to the agent by default. */
-export const createDefaultRegistry = (): ToolRegistry =>
-  new ToolRegistry([
-    readFileTool,
-    listDirTool,
-    globTool,
-    grepTool,
-    writeFileTool,
-    editFileTool,
-    bashTool,
-  ]);
+export const createDefaultRegistry = ({ readOnly = false }: RegistryOptions = {}): ToolRegistry =>
+  new ToolRegistry(readOnly ? [...READ_ONLY_TOOLS] : [...READ_ONLY_TOOLS, ...MUTATING_TOOLS]);

@@ -20,7 +20,7 @@ export const listDirTool: Tool<typeof listDirSchema> = {
   schema: listDirSchema,
   async run(input, ctx: ToolContext): Promise<ToolResult> {
     const path = input.path ?? ".";
-    const target = resolveInside(ctx.root, path);
+    const target = await resolveInside(ctx.root, path);
 
     let entries;
     try {

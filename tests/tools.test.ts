@@ -17,7 +17,11 @@ const workspace = (): { root: string; ctx: ToolContext; cleanup: () => void } =>
   const root = mkdtempSync(join(tmpdir(), "vaakya-"));
   return {
     root,
-    ctx: { root, signal: new AbortController().signal },
+    ctx: {
+      root,
+      signal: new AbortController().signal,
+      approve: async () => true,
+    },
     cleanup: () => rmSync(root, { recursive: true, force: true }),
   };
 };

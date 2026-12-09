@@ -1,14 +1,55 @@
 // Path handling shared by the file tools. Everything the agent touches must
-// resolve inside the project root. This check is lexical; symlinks that point
-// outside the root are closed in Phase 4.
-import { isAbsolute, relative, resolve, sep } from "node:path";
+// resolve inside the project root. The first check is lexical, then the path is
+// canonicalized (following symlinks through the deepest existing ancestor) so a
+// link cannot be used to reach outside the root.
+import { realpath } from "node:fs/promises";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
-export function resolveInside(root: string, path: string): string {
-  const target = resolve(root, path);
+function isOutside(root: string, target: string): boolean {
   const rel = relative(root, target);
-  if (rel !== "" && (rel.startsWith("..") || isAbsolute(rel))) {
+  return rel !== "" && (rel.startsWith("..") || isAbsolute(rel));
+}
+
+/**
+ * Real path of `target`, resolving the deepest part that exists and keeping the
+ * rest as written. A missing file still gets its existing ancestors checked.
+ */
+async function canonicalize(target: string): Promise<string> {
+  const tail: string[] = [];
+  let current = target;
+
+  for (;;) {
+    try {
+      const real = await realpath(current);
+      return tail.length > 0 ? join(real, ...tail.reverse()) : real;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== "ENOENT" && code !== "ENOTDIR") throw error;
+      const parent = dirname(current);
+      if (parent === current) return target;
+      tail.push(basename(current));
+      current = parent;
+    }
+  }
+}
+
+/**
+ * Resolve `path` against the project root and refuse anything that leaves it,
+ * lexically or through a symlink. Returns the lexical path so displays stay
+ * readable; the canonical path is what was checked.
+ */
+export async function resolveInside(root: string, path: string): Promise<string> {
+  const target = resolve(root, path);
+  if (isOutside(root, target)) {
     throw new Error(`Path escapes the project root: ${path}`);
   }
+
+  const canonicalRoot = await canonicalize(root);
+  const canonicalTarget = await canonicalize(target);
+  if (isOutside(canonicalRoot, canonicalTarget)) {
+    throw new Error(`Path escapes the project root through a symlink: ${path}`);
+  }
+
   return target;
 }
 

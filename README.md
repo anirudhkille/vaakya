@@ -5,8 +5,9 @@ A coding agent for your terminal.
 Bring your own API key. Chat with any Anthropic or OpenAI-compatible model, then
 watch it grow tools, permissions, and a session store.
 
-**Status:** Phase 3 — the model has a full local toolbelt: read, list, glob,
-grep, write, exact-match edit, and shell. Permissions and diffs are next.
+**Status:** Phase 4 — safety. The agent can read, search, write, edit, and run
+shell commands, but every change is shown as a diff or command and needs
+approval. `--plan` makes the whole session read-only.
 
 ## Install
 
@@ -55,8 +56,15 @@ rather than aborting the turn.
 | `edit_file` | replace one exact snippet; fails on 0 or ambiguous matches |
 | `bash` | shell command with timeout and head/tail output clipping |
 
-File tools are confined to the project root, and `edit_file` refuses to guess: a
-missing or ambiguous snippet leaves the file untouched.
+Nothing changes without consent. `write_file`, `edit_file`, and `bash` pause and
+show what they are about to do — a diff around the edit, or the command line —
+then ask `allow? [y/N/a]`. Answer `a` to allow the rest of the session. Read-only
+tools never ask, and without a terminal mutations are refused rather than assumed
+(unless you pass `--yes`).
+
+File tools are confined to the project root, both lexically and after resolving
+symlinks, and `edit_file` refuses to guess: a missing or ambiguous snippet leaves
+the file untouched.
 
 | Flag | Meaning |
 | --- | --- |
@@ -65,6 +73,8 @@ missing or ambiguous snippet leaves the file untouched.
 | `--base-url <url>` | override the API base URL |
 | `--system <prompt>` | replace the default system prompt |
 | `--max-tokens <n>` | cap the reply length |
+| `-y, --yes` | allow edits and commands without asking |
+| `--plan` | read-only: inspect the repo and propose a plan |
 
 Configuration precedence is CLI flag → environment → default. Keys are read from
 the environment only (see `.env.example`); they are never written to a config file.
@@ -79,9 +89,14 @@ the environment only (see `.env.example`); they are never written to a config fi
   feed the results back, repeat until the model stops (25 calls max).
 - `src/agent/context.ts` — conversation history and token accounting.
 - `src/tools/` — tool contract (`types.ts`), registry (`registry.ts`), shared
-  path containment (`paths.ts`), and one file per tool. Zod schemas are the
-  source of truth for both validation and the JSON Schema sent to providers.
-- `src/index.ts` — CLI parsing and rendering. The agent loop never writes to stdout.
+  path containment (`paths.ts`), diff previews (`diff.ts`), and one file per
+  tool. Zod schemas are the source of truth for both validation and the JSON
+  Schema sent to providers.
+- `src/permissions/` — the approval contract. Mutating tools fail closed when a
+  session has no approver.
+- `src/ui/` — line input shared by the REPL and approval prompts; the agent loop
+  never writes to stdout.
+- `src/index.ts` — CLI parsing, provider setup, and rendering.
 
 ## Evals
 

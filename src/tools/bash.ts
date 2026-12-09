@@ -40,8 +40,12 @@ export const bashTool: Tool<typeof bashSchema> = {
   description:
     "Run a shell command in the project root and return its combined output. Prefer the file tools for reading and editing; use this for builds, tests, and git.",
   schema: bashSchema,
+  mutating: true,
+  preview(input): string | undefined {
+    return `$ ${input.command}${input.cwd ? `  (in ${input.cwd})` : ""}`;
+  },
   async run(input, ctx: ToolContext): Promise<ToolResult> {
-    const cwd = resolveInside(ctx.root, input.cwd ?? ".");
+    const cwd = await resolveInside(ctx.root, input.cwd ?? ".");
     const timeout = input.timeout_ms ?? DEFAULT_TIMEOUT;
 
     try {

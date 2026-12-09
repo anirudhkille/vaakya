@@ -1,18 +1,23 @@
 #!/usr/bin/env node
 import { stdin, stdout } from "node:process";
-import { createInterface } from "node:readline/promises";
 import { Command } from "commander";
 import { Context } from "./agent/context";
 import { runTurn } from "./agent/loop";
 import { createProvider, resolveProviderConfig } from "./agent/provider";
 import type { Provider, ProviderConfig } from "./agent/provider";
+import type { ApprovalRequest, Approver, PermissionMode } from "./permissions/permissions";
 import { createDefaultRegistry } from "./tools/registry";
 import type { ToolRegistry } from "./tools/registry";
+import { summarizeInput } from "./tools/summary";
+import { LineReader } from "./ui/input";
 
 const VERSION = "0.0.1";
 const DEFAULT_SYSTEM =
   "You are vaakya, a coding agent in the user's terminal. Be concise and practical. " +
   "Use your tools to check facts in the repository instead of guessing.";
+const PLAN_SYSTEM =
+  "You are in plan mode: read the repository, then propose a concrete plan. " +
+  "You cannot edit files or run commands, so do not try; say what you would change and why.";
 
 const dim = (text: string) => `\x1b[2m${text}\x1b[0m`;
 const red = (text: string) => `\x1b[31m${text}\x1b[0m`;
@@ -38,6 +43,8 @@ interface CliOptions {
   baseUrl?: string;
   system?: string;
   maxTokens?: number;
+  yes?: boolean;
+  plan?: boolean;
 }
 
 interface ChatOptions {
@@ -45,31 +52,61 @@ interface ChatOptions {
   provider: Provider;
   config: ProviderConfig;
   tools: ToolRegistry;
+  approver: Approver;
+  mode: PermissionMode;
 }
 
 const truncate = (text: string, max: number) =>
   text.length <= max ? text : `${text.slice(0, max - 1)}…`;
 
-/** One short label per tool call, e.g. `read_file src/index.ts`. */
-function describeToolInput(input: unknown): string {
-  if (typeof input === "object" && input !== null) {
-    const fields = input as Record<string, unknown>;
-    for (const key of ["command", "path", "pattern"]) {
-      const value = fields[key];
-      if (typeof value === "string" && value) return truncate(value, 80);
+/** Resolve a line, or null if the turn is cancelled while the user is deciding. */
+function nextLine(reader: LineReader, signal: AbortSignal): Promise<string | null> {
+  if (signal.aborted) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    const onAbort = () => resolve(null);
+    signal.addEventListener("abort", onAbort, { once: true });
+    void reader.next().then((line) => {
+      signal.removeEventListener("abort", onAbort);
+      resolve(line);
+    });
+  });
+}
+
+/**
+ * Ask before anything mutates the workspace. `a` allows the rest of the session;
+ * without a terminal (piped stdin, CI) the answer is no unless --yes was passed.
+ */
+function createApprover(reader: LineReader, mode: PermissionMode): Approver {
+  let always = mode === "allow";
+  const interactive = Boolean(stdin.isTTY && stdout.isTTY);
+
+  return async (request: ApprovalRequest): Promise<boolean> => {
+    if (always) return true;
+    if (!interactive) {
+      console.log(
+        red(`✗ ${request.tool}: needs approval, but stdin is not a terminal. Pass --yes to allow.`),
+      );
+      return false;
     }
-    return truncate(JSON.stringify(input), 80);
-  }
-  return "";
+    if (request.preview) {
+      for (const line of request.preview.split("\n")) console.log(dim(`  ${line}`));
+    }
+    stdout.write(cyan("  allow? [y/N/a] "));
+    const answer = (await nextLine(reader, request.signal))?.trim().toLowerCase() ?? "";
+    if (answer === "a" || answer === "all") {
+      always = true;
+      console.log(dim("  allowing changes for the rest of this session"));
+      return true;
+    }
+    return answer === "y" || answer === "yes";
+  };
 }
 
 /** The turn currently streaming, if any — Ctrl+C aborts it instead of exiting. */
 let activeTurn: AbortController | null = null;
 
-async function turn(
-  input: string,
-  { ctx, provider, config, tools }: ChatOptions,
-): Promise<void> {
+async function turn(input: string, options: ChatOptions): Promise<void> {
+  const { ctx, provider, config, tools, approver } = options;
   const controller = new AbortController();
   activeTurn = controller;
 
@@ -81,7 +118,11 @@ async function turn(
       maxTokens: config.maxTokens,
       signal: controller.signal,
       tools,
-      toolContext: { root: process.cwd(), signal: controller.signal },
+      toolContext: {
+        root: process.cwd(),
+        signal: controller.signal,
+        approve: approver,
+      },
       onText: (delta) => {
         wroteText = true;
         stdout.write(delta);
@@ -91,7 +132,7 @@ async function turn(
           stdout.write("\n");
           wroteText = false;
         }
-        const label = describeToolInput(input);
+        const label = summarizeInput(input);
         console.log(dim(`● ${name}${label ? ` ${label}` : ""}`));
       },
       onToolEnd: ({ name, result }) => {
@@ -113,16 +154,12 @@ async function turn(
   }
 }
 
-async function chat(options: ChatOptions): Promise<void> {
+async function chat(options: ChatOptions, reader: LineReader): Promise<void> {
   const { ctx, config } = options;
-  const rl = createInterface({ input: stdin, output: stdout, terminal: stdout.isTTY });
 
   const onSigint = () => {
-    if (activeTurn) {
-      activeTurn.abort();
-    } else {
-      rl.close();
-    }
+    if (activeTurn) activeTurn.abort();
+    else reader.close();
   };
 
   console.log(dim(`vaakya ${VERSION} · ${config.provider}/${config.model}`));
@@ -131,9 +168,11 @@ async function chat(options: ChatOptions): Promise<void> {
 
   try {
     stdout.write(cyan("› "));
-    for await (const line of rl) {
-      const input = line.trim();
+    for (;;) {
+      const line = await reader.next();
+      if (line === null) break;
 
+      const input = line.trim();
       if (input === "/exit" || input === "/quit") break;
       if (input === "/clear") {
         ctx.clear();
@@ -147,7 +186,6 @@ async function chat(options: ChatOptions): Promise<void> {
     stdout.write("\n");
   } finally {
     process.off("SIGINT", onSigint);
-    rl.close();
   }
 }
 
@@ -161,10 +199,19 @@ async function main(): Promise<void> {
     .option("-m, --model <id>", "model id")
     .option("--base-url <url>", "override the API base URL")
     .option("--system <prompt>", "system prompt")
-    .option("--max-tokens <n>", "max output tokens", Number);
+    .option("--max-tokens <n>", "max output tokens", Number)
+    .option("-y, --yes", "allow file edits and commands without asking")
+    .option("--plan", "read-only: inspect and propose a plan, change nothing");
 
   program.parse();
   const opts = program.opts<CliOptions>();
+
+  if (opts.plan && opts.yes) {
+    console.error(red("Choose one: --plan changes nothing, --yes changes everything."));
+    process.exitCode = 1;
+    return;
+  }
+  const mode: PermissionMode = opts.plan ? "plan" : opts.yes ? "allow" : "ask";
 
   let config: ProviderConfig;
   try {
@@ -180,27 +227,35 @@ async function main(): Promise<void> {
     return;
   }
 
+  const reader = new LineReader(stdin, stdout, Boolean(stdout.isTTY));
   const options: ChatOptions = {
-    ctx: new Context(opts.system ?? DEFAULT_SYSTEM),
+    ctx: new Context([opts.system ?? DEFAULT_SYSTEM, mode === "plan" ? PLAN_SYSTEM : ""].filter(Boolean).join("\n\n")),
     provider: createProvider(config),
     config,
-    tools: createDefaultRegistry(),
+    tools: createDefaultRegistry({ readOnly: mode === "plan" }),
+    approver: createApprover(reader, mode),
+    mode,
   };
 
-  const prompt = program.args[0];
-  if (prompt) {
-    const onSigint = () => activeTurn?.abort();
-    process.on("SIGINT", onSigint);
-    try {
-      await turn(prompt, options);
-    } finally {
-      process.off("SIGINT", onSigint);
+  try {
+    const prompt = program.args[0];
+    if (mode === "plan") console.log(dim("plan mode: read-only, nothing will be changed"));
+    if (prompt) {
+      const onSigint = () => activeTurn?.abort();
+      process.on("SIGINT", onSigint);
+      try {
+        await turn(prompt, options);
+      } finally {
+        process.off("SIGINT", onSigint);
+      }
+      if (process.exitCode === undefined) process.exitCode = 0;
+      return;
     }
-    if (process.exitCode === undefined) process.exitCode = 0;
-    return;
-  }
 
-  await chat(options);
+    await chat(options, reader);
+  } finally {
+    reader.close();
+  }
 }
 
 main().catch((error) => {
