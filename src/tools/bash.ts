@@ -38,7 +38,7 @@ function combine(stdout: string, stderr: string): string {
 export const bashTool: Tool<typeof bashSchema> = {
   name: "bash",
   description:
-    "Run a shell command in the project root and return its combined output. Prefer the file tools for reading and editing; use this for builds, tests, and git.",
+    "Run a shell command in the project root and return its combined output. Prefer the file tools for reading and editing; use this for builds, tests, and git. A timeout kills the shell itself; processes it started may survive.",
   schema: bashSchema,
   mutating: true,
   preview(input): string | undefined {
@@ -69,6 +69,13 @@ export const bashTool: Tool<typeof bashSchema> = {
         message: string;
       };
       const output = clip(combine(failure.stdout ?? "", failure.stderr ?? ""));
+
+      if (failure.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") {
+        return {
+          content: `${output ? `${output}\n\n` : ""}(output exceeded the 10 MB buffer; narrow the command)`,
+          isError: true,
+        };
+      }
 
       if (failure.killed || failure.signal === "SIGTERM") {
         return {

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { INVALID_TOOL_INPUT } from "../src/agent/provider";
@@ -78,6 +78,55 @@ describe("read_file", () => {
       const result = await registry.execute("read_file", {}, ctx);
       expect(result.isError).toBe(true);
       expect(result.content).toContain("Invalid input for read_file");
+    } finally {
+      cleanup();
+    }
+  });
+
+  test("slices files that are larger than the whole-file limit", async () => {
+    const { root, ctx, cleanup } = workspace();
+    try {
+      const lines = Array.from({ length: 60_000 }, (_, index) => `line ${index + 1}`);
+      writeFileSync(join(root, "big.txt"), lines.join("\n"));
+      const registry = new ToolRegistry([readFileTool]);
+
+      const whole = await registry.execute("read_file", { path: "big.txt" }, ctx);
+      expect(whole.isError).toBe(true);
+      expect(whole.content).toContain("Pass offset and limit");
+
+      const slice = await registry.execute(
+        "read_file",
+        { path: "big.txt", offset: 100, limit: 3 },
+        ctx,
+      );
+      expect(slice.isError).toBeUndefined();
+      expect(slice.content).toContain("100\tline 100");
+      expect(slice.content).toContain("line 102");
+      expect(slice.content).toContain("Use offset=103 to continue.");
+    } finally {
+      cleanup();
+    }
+  });
+
+  test("blocks secret-looking files unless the session allows them", async () => {
+    const { root, ctx, cleanup } = workspace();
+    try {
+      writeFileSync(join(root, ".env"), "VAK_API_KEY=super-secret\n");
+      writeFileSync(join(root, ".env.example"), "VAK_API_KEY=\n");
+      const registry = new ToolRegistry([readFileTool]);
+
+      const blocked = await registry.execute("read_file", { path: ".env" }, ctx);
+      expect(blocked.isError).toBe(true);
+      expect(blocked.content).toContain("secret file");
+
+      const example = await registry.execute("read_file", { path: ".env.example" }, ctx);
+      expect(example.isError).toBeUndefined();
+
+      const allowed = await registry.execute("read_file", { path: ".env" }, {
+        ...ctx,
+        allowSecrets: true,
+      });
+      expect(allowed.content).toContain("super-secret");
     } finally {
       cleanup();
     }
@@ -185,6 +234,47 @@ describe("grep", () => {
       expect(invalid.content).toContain("Invalid regular expression");
     } finally {
       cleanup();
+    }
+  });
+
+  test("skips secret files unless the session allows them", async () => {
+    const { root, ctx, cleanup } = workspace();
+    try {
+      writeFileSync(join(root, "private.pem"), "TOKEN=super-secret\n");
+      writeFileSync(join(root, "app.ts"), "const token = 1;\n");
+      const registry = new ToolRegistry([grepTool]);
+
+      const hidden = await registry.execute("grep", { pattern: "super-secret", literal: true }, ctx);
+      expect(hidden.content).toContain("No matches");
+      expect(hidden.content).toContain("skipped 1 secret-looking file");
+
+      const allowed = await registry.execute("grep", { pattern: "super-secret", literal: true }, {
+        ...ctx,
+        allowSecrets: true,
+      });
+      expect(allowed.content).toContain("private.pem:1:");
+      expect(allowed.content).toContain("super-secret");
+    } finally {
+      cleanup();
+    }
+  });
+
+  test("does not read through a link that leaves the root", async () => {
+    const { root, ctx, cleanup } = workspace();
+    const outside = mkdtempSync(join(tmpdir(), "vaakya-outside-"));
+    try {
+      writeFileSync(join(outside, "secret.txt"), "TOKEN=super-secret\n");
+      try {
+        symlinkSync(outside, join(root, "leak"), "junction");
+      } catch {
+        return; // no symlink permission on this machine; nothing to test
+      }
+      const registry = new ToolRegistry([grepTool]);
+      const result = await registry.execute("grep", { pattern: "TOKEN=", literal: true }, ctx);
+      expect(result.content).toContain("No matches");
+    } finally {
+      cleanup();
+      rmSync(outside, { recursive: true, force: true });
     }
   });
 });

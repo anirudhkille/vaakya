@@ -53,6 +53,21 @@ describe("resolveProviderConfig", () => {
     expect(config.maxTokens).toBe(64);
   });
 
+  test("uses the OpenAI key, not the gateway key, for an explicit openai provider", () => {
+    const config = resolveProviderConfig(
+      { provider: "openai" },
+      {
+        OPENAI_API_KEY: "sk-openai",
+        VAK_API_KEY: "gateway-key",
+        VAK_BASE_URL: "https://gateway.test/v1",
+        VAK_MODEL: "gateway-model",
+      },
+    );
+    expect(config.apiKey).toBe("sk-openai");
+    expect(config.baseURL).toBeUndefined();
+    expect(config.model).toBe("gpt-4.1");
+  });
+
   test("rejects an unknown provider", () => {
     expect(() => resolveProviderConfig({ provider: "nope" }, { VAK_API_KEY: "k" })).toThrow(
       /Unknown provider/,

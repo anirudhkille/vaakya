@@ -1,5 +1,6 @@
 // OpenAI / OpenAI-compatible adapter (Chat Completions streaming).
 import OpenAI from "openai";
+import { randomUUID } from "node:crypto";
 import {
   parseToolArguments,
   type ContentBlock,
@@ -112,11 +113,15 @@ export class OpenAIProvider implements Provider {
 
   async *stream(req: ProviderRequest): AsyncIterable<ProviderEvent> {
     const tools = toChatTools(req.tools);
+    // o-series models reject max_tokens and require max_completion_tokens.
+    const reasoning = /^o\d/.test(req.model);
     const stream = await this.client.chat.completions.create(
       {
         model: req.model,
         messages: toChatMessages(req.system, req.messages),
-        max_tokens: req.maxTokens,
+        ...(reasoning
+          ? { max_completion_tokens: req.maxTokens }
+          : { max_tokens: req.maxTokens }),
         stream: true,
         stream_options: { include_usage: true },
         ...(this.cacheKey ? { prompt_cache_key: this.cacheKey } : {}),
@@ -173,7 +178,8 @@ export class OpenAIProvider implements Provider {
     for (const [index, call] of [...pending.entries()].sort((a, b) => a[0] - b[0])) {
       yield {
         type: "tool_use",
-        id: call.id || `call_${index}`,
+        // Some gateways omit ids; synthetic ones must not repeat across turns.
+        id: call.id || `call_${randomUUID().replaceAll("-", "")}`,
         name: call.name,
         input: parseToolArguments(call.arguments),
       };

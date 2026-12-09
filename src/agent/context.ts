@@ -47,8 +47,4 @@ export class Context {
   clear(): void {
     this.messages.length = 0;
   }
-
-  get turns(): number {
-    return this.messages.length;
-  }
 }

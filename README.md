@@ -40,6 +40,8 @@ vaakya "explain what this repo does"
 
 In interactive mode: `/clear` resets the conversation, `/cost` prints cumulative
 tokens and spend, `/exit` quits, and Ctrl+C cancels the reply that is streaming.
+One-shot runs exit non-zero when the turn fails (bad key, cancellation, or the
+iteration cap), so scripts and CI can react.
 
 The agent can explore and change the repo. Ask `what does src/index.ts do?` and
 it will call `read_file`; ask it to find something and it reaches for `glob` or
@@ -60,13 +62,17 @@ rather than aborting the turn.
 
 Nothing changes without consent. `write_file`, `edit_file`, and `bash` pause and
 show what they are about to do — a diff around the edit, or the command line —
-then ask `allow? [y/N/a]`. Answer `a` to allow the rest of the session. Read-only
+then ask `allow? [y/N/a]`. Answer `a` to allow the rest of the session. Overwrites
+also say how many lines they replace, so replacing a long file is visible. Read-only
 tools never ask, and without a terminal mutations are refused rather than assumed
 (unless you pass `--yes`).
 
 File tools are confined to the project root, both lexically and after resolving
-symlinks, and `edit_file` refuses to guess: a missing or ambiguous snippet leaves
-the file untouched.
+symlinks — including `grep`, so a link in the tree cannot be used to read
+something outside it. Reads and searches also skip files that look like
+credentials (`.env`, `*.pem`, `id_rsa`, `.npmrc`, ...); pass `--allow-secrets` if
+you actually want them inspected. `edit_file` refuses to guess: a missing or
+ambiguous snippet leaves the file untouched.
 
 Drop an `AGENT.md` (or `.vaakya/AGENT.md`) in the project root to give the agent
 standing instructions — build commands, conventions, things to avoid. It is
@@ -89,6 +95,7 @@ so repeated prefixes bill at the cached rate.
 | `--max-tokens <n>` | cap the reply length |
 | `--context-window <n>` | context size in tokens (default 200000) |
 | `--no-agent-md` | ignore `AGENT.md` project instructions |
+| `--allow-secrets` | let `read_file` and `grep` inspect `.env` and key files |
 | `-y, --yes` | allow edits and commands without asking |
 | `--plan` | read-only: inspect the repo and propose a plan |
 

@@ -10,6 +10,11 @@ function isOutside(root: string, target: string): boolean {
   return rel !== "" && (rel.startsWith("..") || isAbsolute(rel));
 }
 
+/** Containment check for two already-canonical paths. */
+export function isInsidePath(root: string, target: string): boolean {
+  return !isOutside(root, target);
+}
+
 /**
  * Real path of `target`, resolving the deepest part that exists and keeping the
  * rest as written. A missing file still gets its existing ancestors checked.
@@ -77,3 +82,23 @@ export function isIgnoredPath(path: string): boolean {
     .split(/[\\/]/)
     .some((segment) => segment === "node_modules" || segment === ".git");
 }
+
+/** Templates that document env vars and are safe to read. */
+const ENV_TEMPLATES = new Set([".env.example", ".env.sample", ".env.template"]);
+const SECRET_NAMES = [/^\.npmrc$/i, /^\.netrc$/i, /^\.pgpass$/i, /^id_(rsa|ed25519|ecdsa|dsa)$/i];
+const SECRET_SUFFIXES = [".pem", ".key", ".p12", ".pfx", ".jks"];
+
+/**
+ * Files that usually hold credentials. Reading them would copy secrets into the
+ * model's context, so they are blocked unless the user opts in.
+ */
+export function isSensitivePath(path: string): boolean {
+  const name = basename(path).toLowerCase();
+  if (name === ".env") return true;
+  if (name.startsWith(".env.") && !ENV_TEMPLATES.has(name)) return true;
+  if (SECRET_NAMES.some((pattern) => pattern.test(name))) return true;
+  return SECRET_SUFFIXES.some((suffix) => name.endsWith(suffix));
+}
+
+/** Canonical form of a directory, for repeated containment checks. */
+export { canonicalize as canonicalPath };

@@ -82,6 +82,29 @@ describe("permission gate", () => {
     }
   });
 
+  test("an overwrite preview says how much will be replaced", async () => {
+    const { root, cleanup } = workspace();
+    try {
+      writeFileSync(join(root, "a.txt"), "one\ntwo\nthree\n");
+      const registry = new ToolRegistry([writeFileTool]);
+      let preview: string | undefined;
+
+      await registry.execute(
+        "write_file",
+        { path: "a.txt", content: "new\n" },
+        ctxWith(root, async (request) => {
+          preview = request.preview;
+          return true;
+        }),
+      );
+
+      expect(preview).toContain("overwrites 3 lines");
+      expect(preview).toContain("+new");
+    } finally {
+      cleanup();
+    }
+  });
+
   test("read-only tools never ask", async () => {
     const { root, cleanup } = workspace();
     try {

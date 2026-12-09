@@ -1,10 +1,17 @@
 // Search file contents by regular expression. Implemented in-process so the
 // agent does not depend on ripgrep being installed.
-import { readFile, stat } from "node:fs/promises";
+import { readFile, realpath, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { glob } from "node:fs/promises";
 import { z } from "zod";
-import { assertRelativePattern, IGNORED_DIRS, isIgnoredPath, resolveInside } from "./paths";
+import {
+  assertRelativePattern,
+  IGNORED_DIRS,
+  isIgnoredPath,
+  isInsidePath,
+  isSensitivePath,
+  resolveInside,
+} from "./paths";
 import type { Tool, ToolContext, ToolResult } from "./types";
 
 export const grepSchema = z.object({
@@ -39,6 +46,8 @@ export const grepTool: Tool<typeof grepSchema> = {
   schema: grepSchema,
   async run(input, ctx: ToolContext): Promise<ToolResult> {
     const base = await resolveInside(ctx.root, input.path ?? ".");
+    // Links inside the tree must not lead the search outside it.
+    const realBase = await realpath(base).catch(() => base);
 
     let regex: RegExp;
     try {
@@ -59,6 +68,7 @@ export const grepTool: Tool<typeof grepSchema> = {
     const limit = input.limit ?? DEFAULT_LIMIT;
     const matches: string[] = [];
     let files = 0;
+    let skippedSecrets = 0;
     let exhaustedFiles = false;
 
     for await (const entry of glob(filePattern, { cwd: base, exclude: IGNORED_DIRS })) {
@@ -71,6 +81,12 @@ export const grepTool: Tool<typeof grepSchema> = {
       }
 
       const target = join(base, entry);
+      const real = await realpath(target).catch(() => undefined);
+      if (!real || !isInsidePath(realBase, real)) continue;
+      if (!ctx.allowSecrets && isSensitivePath(entry)) {
+        skippedSecrets += 1;
+        continue;
+      }
       let size: number;
       try {
         const info = await stat(target);
@@ -100,14 +116,16 @@ export const grepTool: Tool<typeof grepSchema> = {
     }
 
     const scope = input.glob ? `${input.glob}` : "all files";
+    const secretNote =
+      skippedSecrets > 0 ? ` (skipped ${skippedSecrets} secret-looking file${skippedSecrets === 1 ? "" : "s"})` : "";
     if (matches.length === 0) {
       const note = exhaustedFiles ? " (search stopped after 5000 files)" : "";
-      return { content: `No matches for ${input.pattern} in ${scope}.${note}` };
+      return { content: `No matches for ${input.pattern} in ${scope}.${note}${secretNote}` };
     }
 
     if (matches.length >= limit) {
       matches.push(`… (stopped after ${limit} matches; narrow the pattern or raise limit)`);
     }
-    return { content: matches.join("\n") };
+    return { content: matches.join("\n") + (secretNote ? `\n…${secretNote}` : "") };
   },
 };

@@ -164,35 +164,65 @@ export async function runTurn(
     for (const call of round.calls) {
       blocks.push({ type: "tool_use", id: call.id, name: call.name, input: call.input });
     }
-    ctx.addAssistant(blocks);
+    if (blocks.length > 0) ctx.addAssistant(blocks);
 
     if (round.calls.length === 0) {
+      // `pause` asks for the turn to continue without new input (server tools).
+      if (round.stopReason === "pause") continue;
       return { stopReason, text, iterations, toolCalls };
     }
 
+    // Every tool_use must get a tool_result, even when the turn is cancelled or a
+    // tool throws: an unpaired call makes the provider reject the next request.
     const results: ContentBlock[] = [];
+    let failure: unknown;
+
     for (const call of round.calls) {
-      if (options.signal.aborted) throw abortError();
+      if (failure !== undefined) {
+        results.push(interruptedResult(call.id, "The turn ended before this tool ran."));
+        continue;
+      }
+      if (options.signal.aborted) {
+        failure = abortError();
+        results.push(interruptedResult(call.id, "The user cancelled the turn before this tool ran."));
+        continue;
+      }
+
       options.onToolStart?.(call);
 
-      const result = options.tools
-        ? await options.tools.execute(call.name, call.input, options.toolContext ?? {
-            root: process.cwd(),
-            signal: options.signal,
-          })
-        : { content: "No tools are available in this session.", isError: true };
+      try {
+        const result = options.tools
+          ? await options.tools.execute(call.name, call.input, options.toolContext ?? {
+              root: process.cwd(),
+              signal: options.signal,
+            })
+          : { content: "No tools are available in this session.", isError: true };
 
-      const record: ToolCallRecord = { ...call, result };
-      toolCalls.push(record);
-      options.onToolEnd?.(record);
+        const record: ToolCallRecord = { ...call, result };
+        toolCalls.push(record);
+        options.onToolEnd?.(record);
 
-      results.push({
-        type: "tool_result",
-        toolUseId: call.id,
-        content: clipText(result.content),
-        ...(result.isError ? { isError: true } : {}),
-      });
+        results.push({
+          type: "tool_result",
+          toolUseId: call.id,
+          content: clipText(result.content),
+          ...(result.isError ? { isError: true } : {}),
+        });
+      } catch (error) {
+        failure = error;
+        const reason = options.signal.aborted
+          ? "The user cancelled the turn while this tool was running."
+          : `The tool failed: ${error instanceof Error ? error.message : String(error)}`;
+        results.push(interruptedResult(call.id, reason));
+      }
     }
+
     ctx.addToolResults(results);
+    if (failure !== undefined) throw failure;
   }
+}
+
+/** Outcome for a call that never produced a real result. */
+function interruptedResult(toolUseId: string, content: string): ContentBlock {
+  return { type: "tool_result", toolUseId, content, isError: true };
 }

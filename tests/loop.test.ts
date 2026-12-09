@@ -167,6 +167,46 @@ describe("runTurn tool loop", () => {
     ]);
   });
 
+  test("leaves a tool_result for every tool_use when the turn is cancelled", async () => {
+    const ctx = new Context("system prompt");
+    const controller = new AbortController();
+    const provider = new ScriptedProvider([
+      [
+        { type: "tool_use", id: "call_1", name: "slow", input: {} },
+        { type: "tool_use", id: "call_2", name: "slow", input: {} },
+        { type: "done", stopReason: "tool_use" },
+      ],
+    ]);
+    const slow: AnyTool = {
+      name: "slow",
+      description: "Cancels the turn while running.",
+      schema: z.object({}),
+      async run() {
+        controller.abort();
+        throw new DOMException("Cancelled.", "AbortError");
+      },
+    };
+
+    await expect(
+      runTurn(ctx, "go", {
+        model: "test-model",
+        maxTokens: 128,
+        signal: controller.signal,
+        provider,
+        tools: new ToolRegistry([slow]),
+      }),
+    ).rejects.toThrow("Cancelled");
+
+    expect(ctx.messages.map((message) => message.role)).toEqual(["user", "assistant", "user"]);
+    expect(ctx.messages[1]?.content.map((block) => block.type)).toEqual(["tool_use", "tool_use"]);
+    const results = ctx.messages[2]?.content ?? [];
+    expect(results.map((block) => (block.type === "tool_result" ? block.toolUseId : block.type))).toEqual([
+      "call_1",
+      "call_2",
+    ]);
+    expect(results.every((block) => block.type === "tool_result" && block.isError)).toBe(true);
+  });
+
   test("returns tool failures to the model instead of throwing", async () => {
     const ctx = new Context("system prompt");
     const provider = new ScriptedProvider([

@@ -1,7 +1,7 @@
 // Read a text file with line numbers, optionally a slice of it.
 import { readFile, stat } from "node:fs/promises";
 import { z } from "zod";
-import { resolveInside } from "./paths";
+import { isSensitivePath, resolveInside } from "./paths";
 import type { Tool, ToolContext, ToolResult } from "./types";
 
 export const readFileSchema = z.object({
@@ -20,7 +20,9 @@ export const readFileSchema = z.object({
     .describe("Maximum number of lines to return (default 2000)."),
 });
 
+/** Whole-file reads must fit in memory comfortably; slices may be larger. */
 const MAX_BYTES = 512 * 1024;
+const MAX_SLICE_BYTES = 8 * 1024 * 1024;
 const DEFAULT_LIMIT = 2000;
 
 export const readFileTool: Tool<typeof readFileSchema> = {
@@ -30,6 +32,13 @@ export const readFileTool: Tool<typeof readFileSchema> = {
   schema: readFileSchema,
   async run(input, ctx: ToolContext): Promise<ToolResult> {
     const target = await resolveInside(ctx.root, input.path);
+
+    if (!ctx.allowSecrets && isSensitivePath(input.path)) {
+      return {
+        content: `${input.path} looks like a secret file. Reads are blocked by default; the user can pass --allow-secrets to inspect it.`,
+        isError: true,
+      };
+    }
 
     let size: number;
     try {
@@ -45,9 +54,16 @@ export const readFileTool: Tool<typeof readFileSchema> = {
       return { content: `File not found: ${input.path}`, isError: true };
     }
 
-    if (size > MAX_BYTES) {
+    const sliced = input.offset !== undefined || input.limit !== undefined;
+    if (size > MAX_SLICE_BYTES) {
       return {
-        content: `${input.path} is too large (${Math.round(size / 1024)} KB, limit ${MAX_BYTES / 1024} KB). Read it in slices with offset/limit, or use grep to search it.`,
+        content: `${input.path} is too large to open (${Math.round(size / 1024 / 1024)} MB, limit ${MAX_SLICE_BYTES / 1024 / 1024} MB). Use grep to find what you need.`,
+        isError: true,
+      };
+    }
+    if (size > MAX_BYTES && !sliced) {
+      return {
+        content: `${input.path} is too large (${Math.round(size / 1024)} KB, limit ${MAX_BYTES / 1024} KB). Pass offset and limit to read a slice.`,
         isError: true,
       };
     }

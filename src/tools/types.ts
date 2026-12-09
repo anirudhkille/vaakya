@@ -11,6 +11,8 @@ export interface ToolContext {
   signal: AbortSignal;
   /** Required to run mutating tools; called before they touch the workspace. */
   approve?: Approver;
+  /** Allow reading files that look like credentials (off by default). */
+  allowSecrets?: boolean;
 }
 
 export interface ToolResult {

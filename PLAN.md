@@ -39,6 +39,9 @@
 - [x] Permission prompts
 - [x] Diff before edit
 - [x] Ctrl+C cancel with `AbortController`
+- [x] Every `tool_use` gets a `tool_result`, even when a turn is cancelled
+- [x] Search tools cannot follow links out of the root
+- [x] Secret-file deny list (`--allow-secrets` to override)
 - [x] Plan mode
 
 ## Phase 5 — Context
@@ -60,8 +63,8 @@
 ## Phase 7 — Release
 
 - [ ] Eval suite
-- [ ] Unit tests
-- [ ] `bin` and build check
+- [x] Unit tests
+- [x] `bin` and build check (`prepack` builds `dist`)
 - [ ] README with demo
-- [ ] `npm publish`
+- [x] `npm publish`
 

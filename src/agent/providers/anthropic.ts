@@ -81,6 +81,8 @@ const mapStopReason = (reason: string | null): StopReason => {
       return "max_tokens";
     case "refusal":
       return "refusal";
+    case "pause_turn":
+      return "pause";
     default:
       return "end_turn";
   }

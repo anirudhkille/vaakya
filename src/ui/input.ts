@@ -25,11 +25,29 @@ export class LineReader {
     });
   }
 
-  next(): Promise<string | null> {
+  /**
+   * Resolve the next line, or null on EOF. When `signal` aborts, the waiter is
+   * removed instead of left queued, so a later line is not swallowed by a
+   * prompt that already gave up.
+   */
+  next(signal?: AbortSignal): Promise<string | null> {
     const line = this.queued.shift();
     if (line !== undefined) return Promise.resolve(line);
-    if (this.closed) return Promise.resolve(null);
-    return new Promise((resolve) => this.waiters.push(resolve));
+    if (this.closed || signal?.aborted) return Promise.resolve(null);
+
+    return new Promise((resolve) => {
+      const waiter = (value: string | null) => {
+        signal?.removeEventListener("abort", onAbort);
+        resolve(value);
+      };
+      const onAbort = () => {
+        const index = this.waiters.indexOf(waiter);
+        if (index !== -1) this.waiters.splice(index, 1);
+        resolve(null);
+      };
+      signal?.addEventListener("abort", onAbort, { once: true });
+      this.waiters.push(waiter);
+    });
   }
 
   close(): void {

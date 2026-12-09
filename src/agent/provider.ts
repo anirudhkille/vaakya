@@ -16,7 +16,7 @@ export interface Message {
   content: ContentBlock[];
 }
 
-export type StopReason = "end_turn" | "tool_use" | "max_tokens" | "refusal" | "error";
+export type StopReason = "end_turn" | "tool_use" | "max_tokens" | "refusal" | "pause" | "error";
 
 /** JSON-Schema description of a tool, in the shape every provider accepts. */
 export interface ToolSpec {
@@ -131,21 +131,31 @@ export function resolveProviderConfig(
     provider = "openai";
   }
 
+  // Provider-specific settings only come from that provider's variables: a
+  // gateway URL or key in the environment must not hijack an explicit provider.
+  const compatible = provider === "openai-compatible";
   const apiKey =
     provider === "anthropic"
       ? env.ANTHROPIC_API_KEY
-      : (env.VAK_API_KEY ?? env.OPENAI_API_KEY);
+      : provider === "openai"
+        ? env.OPENAI_API_KEY
+        : (env.VAK_API_KEY ?? env.OPENAI_API_KEY);
 
   if (!apiKey) {
     const expected =
-      provider === "anthropic" ? "ANTHROPIC_API_KEY" : "VAK_API_KEY or OPENAI_API_KEY";
+      provider === "anthropic"
+        ? "ANTHROPIC_API_KEY"
+        : provider === "openai"
+          ? "OPENAI_API_KEY"
+          : "VAK_API_KEY or OPENAI_API_KEY";
     throw new Error(
       `No API key for provider "${provider}". Set ${expected} in your environment (see .env.example).`,
     );
   }
 
-  const model = overrides.model ?? env.VAK_MODEL ?? DEFAULT_MODELS[provider];
-  const baseURL = overrides.baseURL ?? env.VAK_BASE_URL;
+  const model =
+    overrides.model ?? (compatible ? env.VAK_MODEL : undefined) ?? DEFAULT_MODELS[provider];
+  const baseURL = overrides.baseURL ?? (compatible ? env.VAK_BASE_URL : undefined);
   const maxTokens = overrides.maxTokens ?? Number(env.VAK_MAX_TOKENS ?? 4096);
 
   if (!Number.isFinite(maxTokens) || maxTokens <= 0) {

@@ -2,7 +2,6 @@
 // system prompt, the same way other coding agents pick up repository conventions.
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { clipText } from "./truncate";
 
 /** Checked in order; the first file with content wins. */
 export const INSTRUCTION_FILES = ["AGENT.md", ".vaakya/AGENT.md"] as const;
@@ -29,9 +28,11 @@ export async function loadInstructions(
       continue;
     }
 
+    // Truncate by bytes, not characters: the cap is about prompt size.
+    const bytes = Buffer.from(raw, "utf8");
     const text =
-      Buffer.byteLength(raw, "utf8") > MAX_INSTRUCTION_BYTES
-        ? clipText(raw, { maxChars: MAX_INSTRUCTION_BYTES, headChars: MAX_INSTRUCTION_BYTES })
+      bytes.length > MAX_INSTRUCTION_BYTES
+        ? bytes.subarray(0, MAX_INSTRUCTION_BYTES).toString("utf8")
         : raw;
 
     const trimmed = text.trim();

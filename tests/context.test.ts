@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { compactContext, shouldCompact, splitForCompaction } from "../src/agent/compaction";
 import { Context } from "../src/agent/context";
-import { loadInstructions, renderInstructions } from "../src/agent/instructions";
+import { MAX_INSTRUCTION_BYTES, loadInstructions, renderInstructions } from "../src/agent/instructions";
 import type {
   Message,
   Provider,
@@ -256,7 +256,7 @@ describe("project instructions", () => {
     await writeFile(join(root, "AGENT.md"), "R".repeat(40_000));
 
     const instructions = await loadInstructions(root);
-    expect(instructions?.text).toContain("characters truncated");
+    expect(instructions?.text.length).toBe(MAX_INSTRUCTION_BYTES);
     expect((instructions?.text.length ?? 0)).toBeLessThan(40_000);
   });
 });

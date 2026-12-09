@@ -170,7 +170,7 @@ Ladder: plain `readline` + `console.log` → ANSI (spinners, colors, redraw) →
 
 Three trust boundaries, all in `src/permissions/permissions.ts`:
 
-1. **Filesystem.** Resolve with `realpath`, then require `path.resolve(target).startsWith(root + sep)`. Symlinks and `..` are the attack; string prefix checks are not enough.
+1. **Filesystem.** Canonicalize with `realpath`, then require the target to stay inside the canonical root — for reads, writes, and every search hit. Symlinks and `..` are the attack; string prefix checks are not enough. Files that look like credentials (`.env`, keys, `id_*`) are denied by default and require `--allow-secrets`.
 2. **Shell.** `bash` is arbitrary execution by design — so it is always approval-gated, time-boxed, and captured. Never auto-approve in non-interactive mode by default.
 3. **Model output.** Tool results are untrusted input; a file can contain "ignore previous instructions". Never let a tool result flip a permission decision, and show the exact command/diff before approval.
 

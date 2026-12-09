@@ -5,6 +5,7 @@
     "module": "ESNext",
     "moduleResolution": "bundler",
     "moduleDetection": "force",
+    "resolveJsonModule": true,
     "types": ["bun"],
     "strict": true,
     "noUncheckedIndexedAccess": true,

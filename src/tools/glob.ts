@@ -1,8 +1,15 @@
 // Find files by glob pattern. This is how the model explores a repo it has not
 // read yet, so results are sorted and capped instead of dumped.
-import { glob } from "node:fs/promises";
+import { glob, realpath } from "node:fs/promises";
+import { join } from "node:path";
 import { z } from "zod";
-import { assertRelativePattern, IGNORED_DIRS, isIgnoredPath, resolveInside } from "./paths";
+import {
+  assertRelativePattern,
+  IGNORED_DIRS,
+  isIgnoredPath,
+  isInsidePath,
+  resolveInside,
+} from "./paths";
 import type { Tool, ToolContext, ToolResult } from "./types";
 
 export const globSchema = z.object({
@@ -20,6 +27,8 @@ export const globSchema = z.object({
 });
 
 const DEFAULT_LIMIT = 200;
+/** Stop walking once this many paths were collected, so a huge tree stays cheap. */
+const MAX_SCAN = 5000;
 
 export const globTool: Tool<typeof globSchema> = {
   name: "glob",
@@ -31,16 +40,20 @@ export const globTool: Tool<typeof globSchema> = {
     assertRelativePattern(input.pattern);
 
     const limit = input.limit ?? DEFAULT_LIMIT;
+    const realBase = await realpath(base).catch(() => base);
     const matches: string[] = [];
-    let truncated = false;
+    let capped = false;
 
     for await (const entry of glob(input.pattern, { cwd: base, exclude: IGNORED_DIRS })) {
-      const path = entry.split("\\").join("/");
-      if (isIgnoredPath(path)) continue;
-      if (matches.length >= limit) {
-        truncated = true;
+      if (matches.length >= MAX_SCAN) {
+        capped = true;
         break;
       }
+      const path = entry.split("\\").join("/");
+      if (isIgnoredPath(path)) continue;
+      // A link inside the tree must not make the listing reach outside it.
+      const real = await realpath(join(base, entry)).catch(() => undefined);
+      if (!real || !isInsidePath(realBase, real)) continue;
       matches.push(path);
     }
 
@@ -49,9 +62,12 @@ export const globTool: Tool<typeof globSchema> = {
     }
 
     matches.sort((a, b) => a.localeCompare(b));
-    if (truncated) {
-      matches.push(`… (stopped after ${limit} matches; narrow the pattern or raise limit)`);
+    const shown = matches.slice(0, limit);
+    if (matches.length > limit) {
+      shown.push(
+        `… (showing ${limit} of ${matches.length}${capped ? "+" : ""} matches; narrow the pattern or raise limit)`,
+      );
     }
-    return { content: matches.join("\n") };
+    return { content: shown.join("\n") };
   },
 };

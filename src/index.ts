@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { stdin, stdout } from "node:process";
 import { Command } from "commander";
+import pkg from "../package.json";
 import { Context } from "./agent/context";
 import { loadInstructions, renderInstructions } from "./agent/instructions";
 import type { Instructions } from "./agent/instructions";
@@ -21,7 +22,7 @@ import type { ToolRegistry } from "./tools/registry";
 import { summarizeInput } from "./tools/summary";
 import { LineReader } from "./ui/input";
 
-const VERSION = "0.0.1";
+const VERSION = pkg.version;
 const DEFAULT_CONTEXT_WINDOW = 200_000;
 /** Compact once history fills this share of the window. */
 const COMPACT_AT = 0.8;
@@ -58,6 +59,7 @@ interface CliOptions {
   maxTokens?: number;
   contextWindow?: number;
   agentMd?: boolean;
+  allowSecrets?: boolean;
   yes?: boolean;
   plan?: boolean;
 }
@@ -72,6 +74,8 @@ interface ChatOptions {
   /** Project instructions already folded into ctx.system. */
   instructions?: Instructions;
   contextWindow: number;
+  /** Let read tools inspect .env and key material. */
+  allowSecrets: boolean;
 }
 
 const truncate = (text: string, max: number) =>
@@ -96,19 +100,6 @@ function describeUsage(ctx: Context, window: number, model: string): string {
   return `${part.join(" · ")}\ncontext ~${formatTokens(used)} / ${formatTokens(window)} tokens (${percent}%)`;
 }
 
-/** Resolve a line, or null if the turn is cancelled while the user is deciding. */
-function nextLine(reader: LineReader, signal: AbortSignal): Promise<string | null> {
-  if (signal.aborted) return Promise.resolve(null);
-  return new Promise((resolve) => {
-    const onAbort = () => resolve(null);
-    signal.addEventListener("abort", onAbort, { once: true });
-    void reader.next().then((line) => {
-      signal.removeEventListener("abort", onAbort);
-      resolve(line);
-    });
-  });
-}
-
 /**
  * Ask before anything mutates the workspace. `a` allows the rest of the session;
  * without a terminal (piped stdin, CI) the answer is no unless --yes was passed.
@@ -129,7 +120,7 @@ function createApprover(reader: LineReader, mode: PermissionMode): Approver {
       for (const line of request.preview.split("\n")) console.log(dim(`  ${line}`));
     }
     stdout.write(cyan("  allow? [y/N/a] "));
-    const answer = (await nextLine(reader, request.signal))?.trim().toLowerCase() ?? "";
+    const answer = (await reader.next(request.signal))?.trim().toLowerCase() ?? "";
     if (answer === "a" || answer === "all") {
       always = true;
       console.log(dim("  allowing changes for the rest of this session"));
@@ -142,11 +133,13 @@ function createApprover(reader: LineReader, mode: PermissionMode): Approver {
 /** The turn currently streaming, if any — Ctrl+C aborts it instead of exiting. */
 let activeTurn: AbortController | null = null;
 
-async function turn(input: string, options: ChatOptions): Promise<void> {
+/** Run one turn; false means it did not complete cleanly. */
+async function turn(input: string, options: ChatOptions): Promise<boolean> {
   const { ctx, provider, config, tools, approver, contextWindow } = options;
   const controller = new AbortController();
   activeTurn = controller;
   const usageBefore: Usage = { ...ctx.usage };
+  let ok = true;
 
   let wroteText = false;
   const note = (text: string) => {
@@ -168,6 +161,7 @@ async function turn(input: string, options: ChatOptions): Promise<void> {
         root: process.cwd(),
         signal: controller.signal,
         approve: approver,
+        allowSecrets: options.allowSecrets,
       },
       compact: { limit: Math.floor(contextWindow * COMPACT_AT), keepTurns: 2 },
       onText: (delta) => {
@@ -193,7 +187,10 @@ async function turn(input: string, options: ChatOptions): Promise<void> {
       onWarning: (message) => note(`! ${message}`),
     });
     if (wroteText) stdout.write("\n");
-    if (result.error) console.error(dim(result.error));
+    if (result.error) {
+      console.error(dim(result.error));
+      ok = false;
+    }
     if (result.stopReason === "max_tokens") {
       console.error(dim("(response hit the max token limit)"));
     }
@@ -214,9 +211,11 @@ async function turn(input: string, options: ChatOptions): Promise<void> {
   } catch (error) {
     if (wroteText) stdout.write("\n");
     console.error(red(describeError(error)));
+    ok = false;
   } finally {
     activeTurn = null;
   }
+  return ok;
 }
 
 async function chat(options: ChatOptions, reader: LineReader): Promise<void> {
@@ -270,6 +269,7 @@ async function main(): Promise<void> {
     .option("--max-tokens <n>", "max output tokens", Number)
     .option("--context-window <n>", "context window in tokens", Number)
     .option("--no-agent-md", "ignore AGENT.md project instructions")
+    .option("--allow-secrets", "let read_file and grep read .env and key files")
     .option("-y, --yes", "allow file edits and commands without asking")
     .option("--plan", "read-only: inspect and propose a plan, change nothing");
 
@@ -324,6 +324,7 @@ async function main(): Promise<void> {
     mode,
     ...(instructions ? { instructions } : {}),
     contextWindow,
+    allowSecrets: opts.allowSecrets === true,
   };
 
   try {
@@ -332,12 +333,13 @@ async function main(): Promise<void> {
     if (prompt) {
       const onSigint = () => activeTurn?.abort();
       process.on("SIGINT", onSigint);
+      let ok = false;
       try {
-        await turn(prompt, options);
+        ok = await turn(prompt, options);
       } finally {
         process.off("SIGINT", onSigint);
       }
-      if (process.exitCode === undefined) process.exitCode = 0;
+      process.exitCode = ok ? 0 : 1;
       return;
     }
 
