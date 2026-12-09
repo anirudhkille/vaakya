@@ -1,29 +1,139 @@
-import OpenAI from "openai";
+// LLM provider seam: normalized messages/events, config resolution, and adapter
+// selection. Provider SDK types must never leak past this file's adapters.
 import { randomUUID } from "node:crypto";
+import { AnthropicProvider } from "./providers/anthropic";
+import { OpenAIProvider } from "./providers/openai";
 
-const sessionId = randomUUID();
+export type Role = "user" | "assistant";
 
-const apiKey = process.env.VAK_API_KEY;
-if (!apiKey) {
-  throw new Error("VAK_API_KEY is not set. Copy .env.example to .env and add your key.");
+export type ContentBlock =
+  | { type: "text"; text: string }
+  | { type: "tool_use"; id: string; name: string; input: unknown }
+  | { type: "tool_result"; toolUseId: string; content: string; isError?: boolean };
+
+export interface Message {
+  role: Role;
+  content: ContentBlock[];
 }
 
-const client = new OpenAI({
-  baseURL: process.env.VAK_BASE_URL ?? "https://opencode.ai/zen/go/v1",
-  apiKey,
-  defaultHeaders: {
-    "x-opencode-session": sessionId,
-    "User-Agent": "vaakya/0.0.1",
-  },
-});
+export type StopReason = "end_turn" | "tool_use" | "max_tokens" | "refusal" | "error";
 
-const stream = await client.chat.completions.create({
-  model: process.env.VAK_MODEL ?? "deepseek-v4.1-flash",
-  messages: [{ role: "user", content: "Hello, who are you?" }],
-  stream: true,
-});
-
-for await (const chunk of stream) {
-  process.stdout.write(chunk.choices[0]?.delta?.content ?? "");
+/** JSON-Schema description of a tool, in the shape every provider accepts. */
+export interface ToolSpec {
+  name: string;
+  description: string;
+  inputSchema: Record<string, unknown>;
 }
-console.log();
+
+export interface Usage {
+  inputTokens: number;
+  outputTokens: number;
+  cachedInputTokens?: number;
+}
+
+export type ProviderEvent =
+  | { type: "text_delta"; text: string }
+  | { type: "tool_use"; id: string; name: string; input: unknown }
+  | ({ type: "usage" } & Usage)
+  | { type: "done"; stopReason: StopReason };
+
+export interface ProviderRequest {
+  model: string;
+  system: string;
+  messages: Message[];
+  tools: ToolSpec[];
+  maxTokens: number;
+  signal: AbortSignal;
+}
+
+export interface Provider {
+  readonly id: string;
+  stream(req: ProviderRequest): AsyncIterable<ProviderEvent>;
+}
+
+export type ProviderName = "anthropic" | "openai" | "openai-compatible";
+
+export interface ProviderConfig {
+  provider: ProviderName;
+  model: string;
+  apiKey: string;
+  baseURL?: string;
+  maxTokens: number;
+  /** Stable per-conversation id, sent to gateways that route/cache by session. */
+  sessionId: string;
+}
+
+const DEFAULT_MODELS: Record<ProviderName, string> = {
+  anthropic: "claude-sonnet-4-5",
+  openai: "gpt-4.1",
+  "openai-compatible": "deepseek-v4.1-flash",
+};
+
+const isProviderName = (value: string): value is ProviderName =>
+  value === "anthropic" || value === "openai" || value === "openai-compatible";
+
+const newSessionId = (): string => `ses_${randomUUID().replaceAll("-", "")}`;
+
+export interface ProviderOverrides {
+  provider?: string;
+  model?: string;
+  baseURL?: string;
+  maxTokens?: number;
+}
+
+/**
+ * Resolve provider settings with the documented precedence:
+ * CLI flags -> environment -> defaults. Keys come from the environment only.
+ */
+export function resolveProviderConfig(
+  overrides: ProviderOverrides = {},
+  env: Record<string, string | undefined> = process.env,
+): ProviderConfig {
+  const requested = overrides.provider ?? env.VAK_PROVIDER;
+  let provider: ProviderName;
+
+  if (requested) {
+    if (!isProviderName(requested)) {
+      throw new Error(
+        `Unknown provider "${requested}". Use one of: anthropic, openai, openai-compatible.`,
+      );
+    }
+    provider = requested;
+  } else if (env.ANTHROPIC_API_KEY) {
+    provider = "anthropic";
+  } else if (env.VAK_API_KEY) {
+    provider = "openai-compatible";
+  } else {
+    provider = "openai";
+  }
+
+  const apiKey =
+    provider === "anthropic"
+      ? env.ANTHROPIC_API_KEY
+      : (env.VAK_API_KEY ?? env.OPENAI_API_KEY);
+
+  if (!apiKey) {
+    const expected =
+      provider === "anthropic" ? "ANTHROPIC_API_KEY" : "VAK_API_KEY or OPENAI_API_KEY";
+    throw new Error(
+      `No API key for provider "${provider}". Set ${expected} in your environment (see .env.example).`,
+    );
+  }
+
+  const model = overrides.model ?? env.VAK_MODEL ?? DEFAULT_MODELS[provider];
+  const baseURL = overrides.baseURL ?? env.VAK_BASE_URL;
+  const maxTokens = overrides.maxTokens ?? Number(env.VAK_MAX_TOKENS ?? 4096);
+
+  if (!Number.isFinite(maxTokens) || maxTokens <= 0) {
+    throw new Error("maxTokens must be a positive number.");
+  }
+
+  return { provider, model, apiKey, baseURL: baseURL || undefined, maxTokens, sessionId: newSessionId() };
+}
+
+export function createProvider(config: ProviderConfig): Provider {
+  if (config.provider === "anthropic") {
+    return new AnthropicProvider(config);
+  }
+  return new OpenAIProvider(config);
+}

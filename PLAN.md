@@ -2,16 +2,16 @@
 
 ## Phase 0 — Provider seam
 
-- [ ] `Provider` interface: normalized messages, stream events, `stopReason`
-- [ ] Anthropic adapter (Messages API)
-- [ ] OpenAI-compatible adapter (parameterized `baseURL`)
-- [ ] Provider/model/key resolution from CLI flags → env → config
+- [x] `Provider` interface: normalized messages, stream events, `stopReason`
+- [x] Anthropic adapter (Messages API)
+- [x] OpenAI-compatible adapter (parameterized `baseURL`)
+- [x] Provider/model/key resolution from CLI flags → env → config
 
 ## Phase 1 — Talk to the model
 
-- [ ] Single API call
-- [ ] Streaming responses
-- [ ] Multi-turn readline chat
+- [x] Single API call
+- [x] Streaming responses
+- [x] Multi-turn readline chat
 - [ ] Error handling
 
 ## Phase 2 — Agent loop
@@ -63,3 +63,4 @@
 - [ ] `bin` and build check
 - [ ] README with demo
 - [ ] `npm publish`
+
