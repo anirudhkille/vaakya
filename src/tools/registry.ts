@@ -3,8 +3,14 @@
 // the model can recover instead of the whole turn blowing up.
 import { z } from "zod";
 import { INVALID_TOOL_INPUT, type ToolSpec } from "../agent/provider";
+import { bashTool } from "./bash";
+import { editFileTool } from "./edit_file";
+import { globTool } from "./glob";
+import { grepTool } from "./grep";
+import { listDirTool } from "./list_dir";
 import { readFileTool } from "./read_file";
 import type { AnyTool, ToolContext, ToolResult } from "./types";
+import { writeFileTool } from "./write_file";
 
 export const toSpec = (tool: AnyTool): ToolSpec => {
   const inputSchema = z.toJSONSchema(tool.schema, {
@@ -77,4 +83,13 @@ export class ToolRegistry {
 }
 
 /** Tools available to the agent by default. */
-export const createDefaultRegistry = (): ToolRegistry => new ToolRegistry([readFileTool]);
+export const createDefaultRegistry = (): ToolRegistry =>
+  new ToolRegistry([
+    readFileTool,
+    listDirTool,
+    globTool,
+    grepTool,
+    writeFileTool,
+    editFileTool,
+    bashTool,
+  ]);

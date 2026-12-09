@@ -1,7 +1,7 @@
 // Read a text file with line numbers, optionally a slice of it.
 import { readFile, stat } from "node:fs/promises";
-import { isAbsolute, relative, resolve } from "node:path";
 import { z } from "zod";
+import { resolveInside } from "./paths";
 import type { Tool, ToolContext, ToolResult } from "./types";
 
 export const readFileSchema = z.object({
@@ -22,16 +22,6 @@ export const readFileSchema = z.object({
 
 const MAX_BYTES = 512 * 1024;
 const DEFAULT_LIMIT = 2000;
-
-/** Lexical containment check; symlinks are resolved in the Phase 4 path jail. */
-function resolveInside(root: string, path: string): string {
-  const target = resolve(root, path);
-  const rel = relative(root, target);
-  if (rel !== "" && (rel.startsWith("..") || isAbsolute(rel))) {
-    throw new Error(`Path escapes the project root: ${path}`);
-  }
-  return target;
-}
 
 export const readFileTool: Tool<typeof readFileSchema> = {
   name: "read_file",

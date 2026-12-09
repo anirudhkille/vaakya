@@ -25,16 +25,17 @@
 
 ## Phase 3 — Core tools
 
-- [ ] `list_dir`
-- [ ] `glob`
-- [ ] `grep`
-- [ ] `write_file`
-- [ ] `edit_file` (exact match, fail on 0 or multiple matches)
-- [ ] `bash` with timeout and truncation
+- [x] `list_dir`
+- [x] `glob`
+- [x] `grep`
+- [x] `write_file`
+- [x] `edit_file` (exact match, fail on 0 or multiple matches)
+- [x] `bash` with timeout and truncation
 
 ## Phase 4 — Safety
 
-- [ ] Project-root path restriction
+- [x] Project-root path restriction (lexical, shared by every file tool)
+- [ ] Symlink-safe root restriction (`realpath`)
 - [ ] Permission prompts
 - [ ] Diff before edit
 - [ ] Ctrl+C cancel with `AbortController`

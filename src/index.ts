@@ -53,8 +53,11 @@ const truncate = (text: string, max: number) =>
 /** One short label per tool call, e.g. `read_file src/index.ts`. */
 function describeToolInput(input: unknown): string {
   if (typeof input === "object" && input !== null) {
-    const path = (input as { path?: unknown }).path;
-    if (typeof path === "string") return path;
+    const fields = input as Record<string, unknown>;
+    for (const key of ["command", "path", "pattern"]) {
+      const value = fields[key];
+      if (typeof value === "string" && value) return truncate(value, 80);
+    }
     return truncate(JSON.stringify(input), 80);
   }
   return "";
