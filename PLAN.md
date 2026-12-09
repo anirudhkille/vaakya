@@ -1,5 +1,12 @@
 # Roadmap
 
+## Phase 0 — Provider seam
+
+- [ ] `Provider` interface: normalized messages, stream events, `stopReason`
+- [ ] Anthropic adapter (Messages API)
+- [ ] OpenAI-compatible adapter (parameterized `baseURL`)
+- [ ] Provider/model/key resolution from CLI flags → env → config
+
 ## Phase 1 — Talk to the model
 
 - [ ] Single API call
