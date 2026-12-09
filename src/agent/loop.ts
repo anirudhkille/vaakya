@@ -1,39 +1,73 @@
-// Agent loop: calls the model, streams its output, and records the turn.
-// Tool execution (Phase 2) will extend this into an iterative loop.
+// Agent loop: stream one model reply, run any tools it asked for, feed the
+// results back, and repeat until the model stops asking for tools.
 import type { Context } from "./context";
-import type { ContentBlock, Provider, StopReason } from "./provider";
+import type { ContentBlock, Provider, StopReason, ToolSpec } from "./provider";
+import type { ToolRegistry } from "../tools/registry";
+import type { ToolContext, ToolResult } from "../tools/types";
+
+export const DEFAULT_MAX_ITERATIONS = 25;
+
+export interface ToolCallRecord {
+  id: string;
+  name: string;
+  input: unknown;
+  result: ToolResult;
+}
 
 export interface TurnOptions {
   provider: Provider;
   model: string;
   maxTokens: number;
   signal: AbortSignal;
+  /** Tools the model may call. Without a registry, tool calls fail cleanly. */
+  tools?: ToolRegistry;
+  toolContext?: ToolContext;
+  /** Model calls per turn, including the final one. */
+  maxIterations?: number;
   /** Called for each streamed text delta. Rendering belongs to the UI layer. */
   onText?: (delta: string) => void;
+  onToolStart?: (call: { id: string; name: string; input: unknown }) => void;
+  onToolEnd?: (call: ToolCallRecord) => void;
 }
 
 export interface TurnResult {
   stopReason: StopReason;
   text: string;
+  iterations: number;
+  toolCalls: ToolCallRecord[];
+  /** Set when the loop stopped for a reason the model did not choose. */
+  error?: string;
 }
 
-/** Run one user turn: append the prompt, stream the reply, store it in history. */
-export async function runTurn(
-  ctx: Context,
-  input: string,
-  options: TurnOptions,
-): Promise<TurnResult> {
-  ctx.addUser(input);
+interface ToolCall {
+  id: string;
+  name: string;
+  input: unknown;
+}
 
-  const blocks: ContentBlock[] = [];
+interface Round {
+  stopReason: StopReason;
+  text: string;
+  calls: ToolCall[];
+}
+
+const abortError = () => new DOMException("Cancelled.", "AbortError");
+
+/** One model call: stream text, collect tool calls, report usage. */
+async function streamRound(
+  ctx: Context,
+  options: TurnOptions,
+  tools: ToolSpec[],
+): Promise<Round> {
   let text = "";
   let stopReason: StopReason = "end_turn";
+  const calls: ToolCall[] = [];
 
   for await (const event of options.provider.stream({
     model: options.model,
     system: ctx.system,
     messages: [...ctx.messages],
-    tools: [],
+    tools,
     maxTokens: options.maxTokens,
     signal: options.signal,
   })) {
@@ -46,7 +80,7 @@ export async function runTurn(
         ctx.recordUsage(event);
         break;
       case "tool_use":
-        // Phase 2: collect the call, execute the tool, and loop again.
+        calls.push({ id: event.id, name: event.name, input: event.input });
         break;
       case "done":
         stopReason = event.stopReason;
@@ -54,10 +88,78 @@ export async function runTurn(
     }
   }
 
-  if (text) {
-    blocks.push({ type: "text", text });
-  }
-  ctx.addAssistant(blocks);
+  return { stopReason, text, calls };
+}
 
-  return { stopReason, text };
+/**
+ * Run one user turn: append the prompt, then loop `model -> tools -> model`
+ * until the model finishes or the iteration cap is hit.
+ */
+export async function runTurn(
+  ctx: Context,
+  input: string,
+  options: TurnOptions,
+): Promise<TurnResult> {
+  ctx.addUser(input);
+
+  const maxIterations = Math.max(1, options.maxIterations ?? DEFAULT_MAX_ITERATIONS);
+  const specs = options.tools?.specs() ?? [];
+  const toolCalls: ToolCallRecord[] = [];
+  let text = "";
+  let iterations = 0;
+  let stopReason: StopReason = "end_turn";
+
+  for (;;) {
+    if (options.signal.aborted) throw abortError();
+    if (iterations >= maxIterations) {
+      return {
+        stopReason: "error",
+        text,
+        iterations,
+        toolCalls,
+        error: `Stopped after ${maxIterations} model calls without finishing. Ask a narrower question or continue manually.`,
+      };
+    }
+
+    iterations += 1;
+    const round = await streamRound(ctx, options, specs);
+    text += round.text;
+    stopReason = round.stopReason;
+
+    const blocks: ContentBlock[] = [];
+    if (round.text) blocks.push({ type: "text", text: round.text });
+    for (const call of round.calls) {
+      blocks.push({ type: "tool_use", id: call.id, name: call.name, input: call.input });
+    }
+    ctx.addAssistant(blocks);
+
+    if (round.calls.length === 0) {
+      return { stopReason, text, iterations, toolCalls };
+    }
+
+    const results: ContentBlock[] = [];
+    for (const call of round.calls) {
+      if (options.signal.aborted) throw abortError();
+      options.onToolStart?.(call);
+
+      const result = options.tools
+        ? await options.tools.execute(call.name, call.input, options.toolContext ?? {
+            root: process.cwd(),
+            signal: options.signal,
+          })
+        : { content: "No tools are available in this session.", isError: true };
+
+      const record: ToolCallRecord = { ...call, result };
+      toolCalls.push(record);
+      options.onToolEnd?.(record);
+
+      results.push({
+        type: "tool_result",
+        toolUseId: call.id,
+        content: result.content,
+        ...(result.isError ? { isError: true } : {}),
+      });
+    }
+    ctx.addToolResults(results);
+  }
 }

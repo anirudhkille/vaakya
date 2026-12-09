@@ -6,10 +6,13 @@ import { Context } from "./agent/context";
 import { runTurn } from "./agent/loop";
 import { createProvider, resolveProviderConfig } from "./agent/provider";
 import type { Provider, ProviderConfig } from "./agent/provider";
+import { createDefaultRegistry } from "./tools/registry";
+import type { ToolRegistry } from "./tools/registry";
 
 const VERSION = "0.0.1";
 const DEFAULT_SYSTEM =
-  "You are vaakya, a coding agent in the user's terminal. Be concise and practical.";
+  "You are vaakya, a coding agent in the user's terminal. Be concise and practical. " +
+  "Use your tools to check facts in the repository instead of guessing.";
 
 const dim = (text: string) => `\x1b[2m${text}\x1b[0m`;
 const red = (text: string) => `\x1b[31m${text}\x1b[0m`;
@@ -41,12 +44,29 @@ interface ChatOptions {
   ctx: Context;
   provider: Provider;
   config: ProviderConfig;
+  tools: ToolRegistry;
+}
+
+const truncate = (text: string, max: number) =>
+  text.length <= max ? text : `${text.slice(0, max - 1)}…`;
+
+/** One short label per tool call, e.g. `read_file src/index.ts`. */
+function describeToolInput(input: unknown): string {
+  if (typeof input === "object" && input !== null) {
+    const path = (input as { path?: unknown }).path;
+    if (typeof path === "string") return path;
+    return truncate(JSON.stringify(input), 80);
+  }
+  return "";
 }
 
 /** The turn currently streaming, if any — Ctrl+C aborts it instead of exiting. */
 let activeTurn: AbortController | null = null;
 
-async function turn(input: string, { ctx, provider, config }: ChatOptions): Promise<void> {
+async function turn(
+  input: string,
+  { ctx, provider, config, tools }: ChatOptions,
+): Promise<void> {
   const controller = new AbortController();
   activeTurn = controller;
 
@@ -57,15 +77,28 @@ async function turn(input: string, { ctx, provider, config }: ChatOptions): Prom
       model: config.model,
       maxTokens: config.maxTokens,
       signal: controller.signal,
+      tools,
+      toolContext: { root: process.cwd(), signal: controller.signal },
       onText: (delta) => {
         wroteText = true;
         stdout.write(delta);
       },
+      onToolStart: ({ name, input }) => {
+        if (wroteText) {
+          stdout.write("\n");
+          wroteText = false;
+        }
+        const label = describeToolInput(input);
+        console.log(dim(`● ${name}${label ? ` ${label}` : ""}`));
+      },
+      onToolEnd: ({ name, result }) => {
+        if (!result.isError) return;
+        const firstLine = result.content.split("\n")[0] ?? "";
+        console.log(red(`✗ ${name}: ${truncate(firstLine, 120)}`));
+      },
     });
     if (wroteText) stdout.write("\n");
-    if (result.stopReason === "tool_use") {
-      console.error(dim("(tool calls are not wired up yet)"));
-    }
+    if (result.error) console.error(dim(result.error));
     if (result.stopReason === "max_tokens") {
       console.error(dim("(response hit the max token limit)"));
     }
@@ -148,6 +181,7 @@ async function main(): Promise<void> {
     ctx: new Context(opts.system ?? DEFAULT_SYSTEM),
     provider: createProvider(config),
     config,
+    tools: createDefaultRegistry(),
   };
 
   const prompt = program.args[0];

@@ -1,7 +1,10 @@
 import { describe, expect, test } from "bun:test";
+import { z } from "zod";
 import { Context } from "../src/agent/context";
 import { runTurn } from "../src/agent/loop";
 import type { Provider, ProviderEvent, ProviderRequest } from "../src/agent/provider";
+import { ToolRegistry } from "../src/tools/registry";
+import type { AnyTool } from "../src/tools/types";
 
 class FakeProvider implements Provider {
   readonly id = "fake";
@@ -68,5 +71,147 @@ describe("runTurn", () => {
     expect(textOf(second, 0)).toBe("first");
     expect(textOf(second, 1)).toBe("reply");
     expect(textOf(second, 2)).toBe("second");
+  });
+});
+
+class ScriptedProvider implements Provider {
+  readonly id = "scripted";
+  readonly requests: ProviderRequest[] = [];
+
+  constructor(private readonly rounds: ProviderEvent[][]) {}
+
+  async *stream(req: ProviderRequest): AsyncIterable<ProviderEvent> {
+    this.requests.push(req);
+    for (const event of this.rounds.shift() ?? []) {
+      yield event;
+    }
+  }
+}
+
+const echoTool: AnyTool = {
+  name: "echo",
+  description: "Echo the given text back.",
+  schema: z.object({ text: z.string() }),
+  async run({ text }) {
+    return { content: `echo:${text}` };
+  },
+};
+
+const toolRound = (id: string, name: string, input: unknown): ProviderEvent[] => [
+  { type: "text_delta", text: "checking" },
+  { type: "usage", inputTokens: 10, outputTokens: 5 },
+  { type: "tool_use", id, name, input },
+  { type: "done", stopReason: "tool_use" },
+];
+
+const finalRound = (text: string): ProviderEvent[] => [
+  { type: "text_delta", text },
+  { type: "usage", inputTokens: 12, outputTokens: 3 },
+  { type: "done", stopReason: "end_turn" },
+];
+
+const baseOptions = {
+  model: "test-model",
+  maxTokens: 128,
+  signal: new AbortController().signal,
+};
+
+describe("runTurn tool loop", () => {
+  test("executes a tool, feeds the result back, and finishes", async () => {
+    const ctx = new Context("system prompt");
+    const provider = new ScriptedProvider([
+      toolRound("call_1", "echo", { text: "hi" }),
+      finalRound("done"),
+    ]);
+    const tools = new ToolRegistry([echoTool]);
+    const started: string[] = [];
+    const ended: string[] = [];
+
+    const result = await runTurn(ctx, "go", {
+      ...baseOptions,
+      provider,
+      tools,
+      onToolStart: (call) => started.push(call.name),
+      onToolEnd: (call) => ended.push(call.result.content),
+    });
+
+    expect(result.text).toBe("checkingdone");
+    expect(result.stopReason).toBe("end_turn");
+    expect(result.iterations).toBe(2);
+    expect(result.toolCalls).toHaveLength(1);
+    expect(result.toolCalls[0]?.result.content).toBe("echo:hi");
+    expect(started).toEqual(["echo"]);
+    expect(ended).toEqual(["echo:hi"]);
+
+    expect(provider.requests[0]?.tools.map((tool) => tool.name)).toEqual(["echo"]);
+
+    const followUp = provider.requests[1];
+    if (!followUp) throw new Error("follow-up request missing");
+    expect(followUp.messages.map((message) => message.role)).toEqual([
+      "user",
+      "assistant",
+      "user",
+    ]);
+    const assistant = followUp.messages[1];
+    expect(assistant?.content).toEqual([
+      { type: "text", text: "checking" },
+      { type: "tool_use", id: "call_1", name: "echo", input: { text: "hi" } },
+    ]);
+    expect(followUp.messages[2]?.content).toEqual([
+      { type: "tool_result", toolUseId: "call_1", content: "echo:hi" },
+    ]);
+  });
+
+  test("returns tool failures to the model instead of throwing", async () => {
+    const ctx = new Context("system prompt");
+    const provider = new ScriptedProvider([
+      toolRound("call_1", "missing_tool", {}),
+      finalRound("sorry"),
+    ]);
+
+    const result = await runTurn(ctx, "go", {
+      ...baseOptions,
+      provider,
+      tools: new ToolRegistry([echoTool]),
+    });
+
+    expect(result.toolCalls[0]?.result.isError).toBe(true);
+    const followUp = provider.requests[1];
+    const toolResult = followUp?.messages[2]?.content[0];
+    expect(toolResult).toMatchObject({ type: "tool_result", isError: true });
+  });
+
+  test("stops at the iteration cap", async () => {
+    const ctx = new Context("system prompt");
+    const provider = new ScriptedProvider([
+      toolRound("call_1", "echo", { text: "a" }),
+      toolRound("call_2", "echo", { text: "b" }),
+      toolRound("call_3", "echo", { text: "c" }),
+    ]);
+
+    const result = await runTurn(ctx, "loop", {
+      ...baseOptions,
+      provider,
+      tools: new ToolRegistry([echoTool]),
+      maxIterations: 2,
+    });
+
+    expect(result.stopReason).toBe("error");
+    expect(result.iterations).toBe(2);
+    expect(result.error).toContain("Stopped after 2 model calls");
+    expect(provider.requests).toHaveLength(2);
+  });
+
+  test("reports tool calls as errors when no registry is configured", async () => {
+    const ctx = new Context("system prompt");
+    const provider = new ScriptedProvider([
+      toolRound("call_1", "echo", { text: "hi" }),
+      finalRound("ok"),
+    ]);
+
+    const result = await runTurn(ctx, "go", { ...baseOptions, provider });
+
+    expect(result.toolCalls[0]?.result.isError).toBe(true);
+    expect(result.toolCalls[0]?.result.content).toContain("No tools are available");
   });
 });

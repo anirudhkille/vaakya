@@ -19,6 +19,10 @@ export class Context {
     this.messages.push({ role: "assistant", content });
   }
 
+  addToolResults(content: ContentBlock[]): void {
+    this.messages.push({ role: "user", content });
+  }
+
   recordUsage(usage: Usage): void {
     this.usage.inputTokens += usage.inputTokens;
     this.usage.outputTokens += usage.outputTokens;

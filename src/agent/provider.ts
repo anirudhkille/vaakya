@@ -25,6 +25,26 @@ export interface ToolSpec {
   inputSchema: Record<string, unknown>;
 }
 
+/**
+ * Key used by adapters when the model streams tool arguments that are not
+ * valid JSON. The registry turns it into a normal is_error result.
+ */
+export const INVALID_TOOL_INPUT = "__vaakyaInvalidInput";
+
+export const malformedToolInput = (raw: string): Record<string, string> => ({
+  [INVALID_TOOL_INPUT]: raw,
+});
+
+/** Parse streamed tool arguments, flagging invalid JSON for the tool registry. */
+export const parseToolArguments = (raw: string): unknown => {
+  if (!raw.trim()) return {};
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return malformedToolInput(raw);
+  }
+};
+
 export interface Usage {
   inputTokens: number;
   outputTokens: number;

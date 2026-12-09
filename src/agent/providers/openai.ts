@@ -1,31 +1,72 @@
 // OpenAI / OpenAI-compatible adapter (Chat Completions streaming).
 import OpenAI from "openai";
-import type {
-  ContentBlock,
-  Message,
-  Provider,
-  ProviderConfig,
-  ProviderEvent,
-  ProviderRequest,
-  StopReason,
+import {
+  parseToolArguments,
+  type ContentBlock,
+  type Message,
+  type Provider,
+  type ProviderConfig,
+  type ProviderEvent,
+  type ProviderRequest,
+  type StopReason,
+  type ToolSpec,
 } from "../provider";
 
 type ChatMessages = OpenAI.Chat.ChatCompletionMessageParam[];
 
-const toChatMessages = (system: string, messages: Message[]): ChatMessages => {
+const isText = (block: ContentBlock): block is Extract<ContentBlock, { type: "text" }> =>
+  block.type === "text";
+const isToolUse = (block: ContentBlock): block is Extract<ContentBlock, { type: "tool_use" }> =>
+  block.type === "tool_use";
+
+/** Flatten normalized history into Chat Completions messages. */
+export const toChatMessages = (system: string, messages: Message[]): ChatMessages => {
   const out: ChatMessages = system ? [{ role: "system", content: system }] : [];
+
   for (const message of messages) {
-    // Phase 1 only carries text. Tool blocks are added in Phase 2.
-    const text = message.content
-      .filter((block): block is Extract<ContentBlock, { type: "text" }> => block.type === "text")
-      .map((block) => block.text)
-      .join("");
-    if (text) {
-      out.push({ role: message.role, content: text });
+    if (message.role === "assistant") {
+      const text = message.content.filter(isText).map((block) => block.text).join("");
+      const toolCalls = message.content.filter(isToolUse).map((block) => ({
+        id: block.id,
+        type: "function" as const,
+        function: { name: block.name, arguments: JSON.stringify(block.input ?? {}) },
+      }));
+      if (toolCalls.length > 0) {
+        out.push({ role: "assistant", content: text || null, tool_calls: toolCalls });
+      } else if (text) {
+        out.push({ role: "assistant", content: text });
+      }
+      continue;
     }
+
+    // Tool results must directly follow the assistant message that called them.
+    for (const block of message.content) {
+      if (block.type !== "tool_result") continue;
+      out.push({
+        role: "tool",
+        tool_call_id: block.toolUseId,
+        content: block.isError ? `Error: ${block.content}` : block.content,
+      });
+    }
+
+    const text = message.content.filter(isText).map((block) => block.text).join("");
+    if (text) out.push({ role: "user", content: text });
   }
+
   return out;
 };
+
+export const toChatTools = (specs: ToolSpec[]): OpenAI.Chat.ChatCompletionTool[] | undefined =>
+  specs.length === 0
+    ? undefined
+    : specs.map((spec) => ({
+        type: "function",
+        function: {
+          name: spec.name,
+          description: spec.description,
+          parameters: spec.inputSchema as OpenAI.FunctionParameters,
+        },
+      }));
 
 const mapStopReason = (reason: string | null | undefined): StopReason => {
   switch (reason) {
@@ -40,6 +81,12 @@ const mapStopReason = (reason: string | null | undefined): StopReason => {
       return "end_turn";
   }
 };
+
+interface PendingCall {
+  id: string;
+  name: string;
+  arguments: string;
+}
 
 export class OpenAIProvider implements Provider {
   readonly id: string;
@@ -60,6 +107,7 @@ export class OpenAIProvider implements Provider {
   }
 
   async *stream(req: ProviderRequest): AsyncIterable<ProviderEvent> {
+    const tools = toChatTools(req.tools);
     const stream = await this.client.chat.completions.create(
       {
         model: req.model,
@@ -67,11 +115,13 @@ export class OpenAIProvider implements Provider {
         max_tokens: req.maxTokens,
         stream: true,
         stream_options: { include_usage: true },
+        ...(tools ? { tools } : {}),
       },
       { signal: req.signal },
     );
 
     let stopReason: StopReason = "end_turn";
+    const pending = new Map<number, PendingCall>();
 
     for await (const chunk of stream) {
       if (chunk.usage) {
@@ -90,9 +140,36 @@ export class OpenAIProvider implements Provider {
         yield { type: "text_delta", text };
       }
 
+      // Tool calls arrive as fragments keyed by index; ids/names come once.
+      for (const fragment of choice.delta?.tool_calls ?? []) {
+        const index = fragment.index ?? 0;
+        const call = pending.get(index) ?? { id: "", name: "", arguments: "" };
+        if (fragment.id) call.id = fragment.id;
+        if (fragment.function?.name) call.name += fragment.function.name;
+        if (fragment.function?.arguments) call.arguments += fragment.function.arguments;
+        pending.set(index, call);
+      }
+
+      const legacy = choice.delta?.function_call;
+      if (legacy) {
+        const call = pending.get(0) ?? { id: "", name: "", arguments: "" };
+        if (legacy.name) call.name += legacy.name;
+        if (legacy.arguments) call.arguments += legacy.arguments;
+        pending.set(0, call);
+      }
+
       if (choice.finish_reason) {
         stopReason = mapStopReason(choice.finish_reason);
       }
+    }
+
+    for (const [index, call] of [...pending.entries()].sort((a, b) => a[0] - b[0])) {
+      yield {
+        type: "tool_use",
+        id: call.id || `call_${index}`,
+        name: call.name,
+        input: parseToolArguments(call.arguments),
+      };
     }
 
     yield { type: "done", stopReason };

@@ -12,19 +12,19 @@
 - [x] Single API call
 - [x] Streaming responses
 - [x] Multi-turn readline chat
-- [ ] Error handling
+- [x] Error handling
 
 ## Phase 2 — Agent loop
 
-- [ ] `read_file` tool
-- [ ] Handle `tool_use` and `tool_result` blocks
-- [ ] While loop until `end_turn`
-- [ ] Max iterations
-- [ ] Tool errors returned as `is_error` results
+- [x] `read_file` tool
+- [x] Tool registry (moved up from Phase 3)
+- [x] Handle `tool_use` and `tool_result` blocks
+- [x] While loop until `end_turn`
+- [x] Max iterations
+- [x] Tool errors returned as `is_error` results
 
 ## Phase 3 — Core tools
 
-- [ ] Tool registry
 - [ ] `list_dir`
 - [ ] `glob`
 - [ ] `grep`
