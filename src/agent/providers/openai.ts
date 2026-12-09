@@ -91,10 +91,14 @@ interface PendingCall {
 export class OpenAIProvider implements Provider {
   readonly id: string;
   private readonly client: OpenAI;
+  private readonly cacheKey?: string;
 
   constructor(config: ProviderConfig) {
     this.id = config.provider;
     const isOpencode = config.baseURL?.includes("opencode.ai") ?? false;
+    // OpenAI caches prefixes automatically; the key only improves bucketing.
+    // Compatible gateways may reject unknown fields, so it stays OpenAI-only.
+    this.cacheKey = config.provider === "openai" ? config.sessionId : undefined;
     this.client = new OpenAI({
       apiKey: config.apiKey,
       ...(config.baseURL ? { baseURL: config.baseURL } : {}),
@@ -115,6 +119,7 @@ export class OpenAIProvider implements Provider {
         max_tokens: req.maxTokens,
         stream: true,
         stream_options: { include_usage: true },
+        ...(this.cacheKey ? { prompt_cache_key: this.cacheKey } : {}),
         ...(tools ? { tools } : {}),
       },
       { signal: req.signal },
@@ -125,10 +130,12 @@ export class OpenAIProvider implements Provider {
 
     for await (const chunk of stream) {
       if (chunk.usage) {
+        const cached = chunk.usage.prompt_tokens_details?.cached_tokens ?? 0;
         yield {
           type: "usage",
           inputTokens: chunk.usage.prompt_tokens,
           outputTokens: chunk.usage.completion_tokens,
+          ...(cached ? { cachedInputTokens: cached } : {}),
         };
       }
 

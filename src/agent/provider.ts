@@ -46,9 +46,13 @@ export const parseToolArguments = (raw: string): unknown => {
 };
 
 export interface Usage {
+  /** Prompt tokens, including tokens served from the cache but not cache writes. */
   inputTokens: number;
   outputTokens: number;
+  /** Of inputTokens, how many came from the prompt cache. */
   cachedInputTokens?: number;
+  /** Tokens written into the prompt cache; billed separately from inputTokens. */
+  cacheWriteTokens?: number;
 }
 
 export type ProviderEvent =

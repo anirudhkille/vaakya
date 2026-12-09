@@ -2,9 +2,19 @@
 import { stdin, stdout } from "node:process";
 import { Command } from "commander";
 import { Context } from "./agent/context";
+import { loadInstructions, renderInstructions } from "./agent/instructions";
+import type { Instructions } from "./agent/instructions";
 import { runTurn } from "./agent/loop";
 import { createProvider, resolveProviderConfig } from "./agent/provider";
-import type { Provider, ProviderConfig } from "./agent/provider";
+import type { Provider, ProviderConfig, Usage } from "./agent/provider";
+import {
+  estimateCost,
+  formatCost,
+  formatTokens,
+  historyTokens,
+  pricingFor,
+  subtractUsage,
+} from "./agent/usage";
 import type { ApprovalRequest, Approver, PermissionMode } from "./permissions/permissions";
 import { createDefaultRegistry } from "./tools/registry";
 import type { ToolRegistry } from "./tools/registry";
@@ -12,6 +22,9 @@ import { summarizeInput } from "./tools/summary";
 import { LineReader } from "./ui/input";
 
 const VERSION = "0.0.1";
+const DEFAULT_CONTEXT_WINDOW = 200_000;
+/** Compact once history fills this share of the window. */
+const COMPACT_AT = 0.8;
 const DEFAULT_SYSTEM =
   "You are vaakya, a coding agent in the user's terminal. Be concise and practical. " +
   "Use your tools to check facts in the repository instead of guessing.";
@@ -43,6 +56,8 @@ interface CliOptions {
   baseUrl?: string;
   system?: string;
   maxTokens?: number;
+  contextWindow?: number;
+  agentMd?: boolean;
   yes?: boolean;
   plan?: boolean;
 }
@@ -54,10 +69,32 @@ interface ChatOptions {
   tools: ToolRegistry;
   approver: Approver;
   mode: PermissionMode;
+  /** Project instructions already folded into ctx.system. */
+  instructions?: Instructions;
+  contextWindow: number;
 }
 
 const truncate = (text: string, max: number) =>
   text.length <= max ? text : `${text.slice(0, max - 1)}…`;
+
+/** Cumulative tokens, cost, and how full the context window is. */
+function describeUsage(ctx: Context, window: number, model: string): string {
+  const usage = ctx.usage;
+  const cached = usage.cachedInputTokens ?? 0;
+  const part: string[] = [`${formatTokens(usage.inputTokens)} in`];
+  if (cached > 0) part.push(`${formatTokens(cached)} cached`);
+  if ((usage.cacheWriteTokens ?? 0) > 0) {
+    part.push(`${formatTokens(usage.cacheWriteTokens ?? 0)} cache writes`);
+  }
+  part.push(`${formatTokens(usage.outputTokens)} out`);
+
+  const cost = estimateCost(usage, pricingFor(model));
+  if (cost !== undefined) part.push(formatCost(cost));
+
+  const used = historyTokens(ctx.messages, ctx.system);
+  const percent = window > 0 ? Math.min(100, Math.round((used / window) * 100)) : 0;
+  return `${part.join(" · ")}\ncontext ~${formatTokens(used)} / ${formatTokens(window)} tokens (${percent}%)`;
+}
 
 /** Resolve a line, or null if the turn is cancelled while the user is deciding. */
 function nextLine(reader: LineReader, signal: AbortSignal): Promise<string | null> {
@@ -106,11 +143,20 @@ function createApprover(reader: LineReader, mode: PermissionMode): Approver {
 let activeTurn: AbortController | null = null;
 
 async function turn(input: string, options: ChatOptions): Promise<void> {
-  const { ctx, provider, config, tools, approver } = options;
+  const { ctx, provider, config, tools, approver, contextWindow } = options;
   const controller = new AbortController();
   activeTurn = controller;
+  const usageBefore: Usage = { ...ctx.usage };
 
   let wroteText = false;
+  const note = (text: string) => {
+    if (wroteText) {
+      stdout.write("\n");
+      wroteText = false;
+    }
+    console.log(dim(text));
+  };
+
   try {
     const result = await runTurn(ctx, input, {
       provider,
@@ -123,6 +169,7 @@ async function turn(input: string, options: ChatOptions): Promise<void> {
         signal: controller.signal,
         approve: approver,
       },
+      compact: { limit: Math.floor(contextWindow * COMPACT_AT), keepTurns: 2 },
       onText: (delta) => {
         wroteText = true;
         stdout.write(delta);
@@ -140,11 +187,29 @@ async function turn(input: string, options: ChatOptions): Promise<void> {
         const firstLine = result.content.split("\n")[0] ?? "";
         console.log(red(`✗ ${name}: ${truncate(firstLine, 120)}`));
       },
+      onCompaction: ({ before, after }) => {
+        note(`compacted ${formatTokens(before)} → ${formatTokens(after)} tokens of context`);
+      },
+      onWarning: (message) => note(`! ${message}`),
     });
     if (wroteText) stdout.write("\n");
     if (result.error) console.error(dim(result.error));
     if (result.stopReason === "max_tokens") {
       console.error(dim("(response hit the max token limit)"));
+    }
+
+    const delta = subtractUsage(ctx.usage, usageBefore);
+    if (delta.inputTokens > 0 || delta.outputTokens > 0) {
+      const cached = delta.cachedInputTokens ?? 0;
+      const parts = [
+        cached > 0
+          ? `${formatTokens(delta.inputTokens)} in (${formatTokens(cached)} cached)`
+          : `${formatTokens(delta.inputTokens)} in`,
+        `${formatTokens(delta.outputTokens)} out`,
+      ];
+      const cost = estimateCost(delta, pricingFor(config.model));
+      if (cost !== undefined) parts.push(formatCost(cost));
+      console.log(dim(parts.join(" · ")));
     }
   } catch (error) {
     if (wroteText) stdout.write("\n");
@@ -162,8 +227,9 @@ async function chat(options: ChatOptions, reader: LineReader): Promise<void> {
     else reader.close();
   };
 
-  console.log(dim(`vaakya ${VERSION} · ${config.provider}/${config.model}`));
-  console.log(dim("type /exit to quit, /clear to reset the conversation"));
+  const source = options.instructions ? ` · ${options.instructions.path}` : "";
+  console.log(dim(`vaakya ${VERSION} · ${config.provider}/${config.model}${source}`));
+  console.log(dim("type /exit to quit, /clear to reset, /cost for usage"));
   process.on("SIGINT", onSigint);
 
   try {
@@ -177,6 +243,8 @@ async function chat(options: ChatOptions, reader: LineReader): Promise<void> {
       if (input === "/clear") {
         ctx.clear();
         console.log(dim("conversation cleared"));
+      } else if (input === "/cost" || input === "/usage") {
+        console.log(dim(describeUsage(ctx, options.contextWindow, config.model)));
       } else if (input) {
         await turn(input, options);
       }
@@ -200,6 +268,8 @@ async function main(): Promise<void> {
     .option("--base-url <url>", "override the API base URL")
     .option("--system <prompt>", "system prompt")
     .option("--max-tokens <n>", "max output tokens", Number)
+    .option("--context-window <n>", "context window in tokens", Number)
+    .option("--no-agent-md", "ignore AGENT.md project instructions")
     .option("-y, --yes", "allow file edits and commands without asking")
     .option("--plan", "read-only: inspect and propose a plan, change nothing");
 
@@ -212,6 +282,14 @@ async function main(): Promise<void> {
     return;
   }
   const mode: PermissionMode = opts.plan ? "plan" : opts.yes ? "allow" : "ask";
+
+  const contextWindow =
+    opts.contextWindow ?? Number(process.env.VAK_CONTEXT_WINDOW ?? DEFAULT_CONTEXT_WINDOW);
+  if (!Number.isFinite(contextWindow) || contextWindow <= 0) {
+    console.error(red("--context-window must be a positive number of tokens."));
+    process.exitCode = 1;
+    return;
+  }
 
   let config: ProviderConfig;
   try {
@@ -227,14 +305,25 @@ async function main(): Promise<void> {
     return;
   }
 
+  const instructions = opts.agentMd === false ? undefined : await loadInstructions();
+  const system = [
+    opts.system ?? DEFAULT_SYSTEM,
+    mode === "plan" ? PLAN_SYSTEM : "",
+    instructions ? renderInstructions(instructions) : "",
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+
   const reader = new LineReader(stdin, stdout, Boolean(stdout.isTTY));
   const options: ChatOptions = {
-    ctx: new Context([opts.system ?? DEFAULT_SYSTEM, mode === "plan" ? PLAN_SYSTEM : ""].filter(Boolean).join("\n\n")),
+    ctx: new Context(system),
     provider: createProvider(config),
     config,
     tools: createDefaultRegistry({ readOnly: mode === "plan" }),
     approver: createApprover(reader, mode),
     mode,
+    ...(instructions ? { instructions } : {}),
+    contextWindow,
   };
 
   try {

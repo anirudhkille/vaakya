@@ -1,11 +1,16 @@
 // Agent loop: stream one model reply, run any tools it asked for, feed the
 // results back, and repeat until the model stops asking for tools.
+import { compactContext, shouldCompact } from "./compaction";
+import type { CompactionInfo, CompactionLimits } from "./compaction";
 import type { Context } from "./context";
 import type { ContentBlock, Provider, StopReason, ToolSpec } from "./provider";
 import type { ToolRegistry } from "../tools/registry";
 import type { ToolContext, ToolResult } from "../tools/types";
+import { clipText } from "./truncate";
 
 export const DEFAULT_MAX_ITERATIONS = 25;
+/** Compactions per turn; the second one only runs if the first was not enough. */
+const MAX_COMPACTIONS_PER_TURN = 2;
 
 export interface ToolCallRecord {
   id: string;
@@ -24,10 +29,15 @@ export interface TurnOptions {
   toolContext?: ToolContext;
   /** Model calls per turn, including the final one. */
   maxIterations?: number;
+  /** Summarize old history once it exceeds this token budget. */
+  compact?: CompactionLimits;
   /** Called for each streamed text delta. Rendering belongs to the UI layer. */
   onText?: (delta: string) => void;
   onToolStart?: (call: { id: string; name: string; input: unknown }) => void;
   onToolEnd?: (call: ToolCallRecord) => void;
+  onCompaction?: (info: CompactionInfo) => void;
+  /** Recoverable problems, such as a failed compaction. */
+  onWarning?: (message: string) => void;
 }
 
 export interface TurnResult {
@@ -107,6 +117,7 @@ export async function runTurn(
   const toolCalls: ToolCallRecord[] = [];
   let text = "";
   let iterations = 0;
+  let compactions = 0;
   let stopReason: StopReason = "end_turn";
 
   for (;;) {
@@ -119,6 +130,28 @@ export async function runTurn(
         toolCalls,
         error: `Stopped after ${maxIterations} model calls without finishing. Ask a narrower question or continue manually.`,
       };
+    }
+
+    if (
+      options.compact &&
+      compactions < MAX_COMPACTIONS_PER_TURN &&
+      shouldCompact(ctx.messages, ctx.system, options.compact)
+    ) {
+      compactions += 1;
+      try {
+        await compactContext(ctx, {
+          ...options.compact,
+          provider: options.provider,
+          model: options.model,
+          maxTokens: options.maxTokens,
+          signal: options.signal,
+          ...(options.onCompaction ? { onCompaction: options.onCompaction } : {}),
+        });
+      } catch (error) {
+        if (options.signal.aborted) throw error;
+        const reason = error instanceof Error ? error.message : String(error);
+        options.onWarning?.(`Could not compact the conversation: ${reason}`);
+      }
     }
 
     iterations += 1;
@@ -156,7 +189,7 @@ export async function runTurn(
       results.push({
         type: "tool_result",
         toolUseId: call.id,
-        content: result.content,
+        content: clipText(result.content),
         ...(result.isError ? { isError: true } : {}),
       });
     }

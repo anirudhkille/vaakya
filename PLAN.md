@@ -43,11 +43,11 @@
 
 ## Phase 5 — Context
 
-- [ ] `AGENT.md` loading
-- [ ] Token and cost tracking
-- [ ] Truncate big outputs
-- [ ] Summarize old history
-- [ ] Prompt caching
+- [x] `AGENT.md` loading
+- [x] Token and cost tracking
+- [x] Truncate big outputs
+- [x] Summarize old history
+- [x] Prompt caching
 
 ## Phase 6 — Workflow
 

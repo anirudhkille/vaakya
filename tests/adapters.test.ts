@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { Message, ToolSpec } from "../src/agent/provider";
-import { toAnthropicMessages, toAnthropicTools } from "../src/agent/providers/anthropic";
+import { toAnthropicMessages, toAnthropicSystem, toAnthropicTools } from "../src/agent/providers/anthropic";
 import { toChatMessages, toChatTools } from "../src/agent/providers/openai";
 
 const history: Message[] = [
@@ -129,5 +129,22 @@ describe("anthropic adapter mapping", () => {
       description: "Read a file.",
       input_schema: readSpec.inputSchema,
     });
+  });
+
+  test("caches the system prompt and the latest block", () => {
+    expect(toAnthropicSystem("")).toEqual([]);
+    expect(toAnthropicSystem("be brief")).toEqual([
+      { type: "text", text: "be brief", cache_control: { type: "ephemeral" } },
+    ]);
+
+    const uncached = toAnthropicMessages(history);
+    expect(uncached.at(-1)?.content.at(-1)).not.toHaveProperty("cache_control");
+
+    const cached = toAnthropicMessages(history, true);
+    expect(cached.at(-1)?.content.at(-1)).toMatchObject({
+      type: "tool_result",
+      cache_control: { type: "ephemeral" },
+    });
+    expect(cached[0]?.content.at(-1)).not.toHaveProperty("cache_control");
   });
 });

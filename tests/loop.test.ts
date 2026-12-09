@@ -43,7 +43,12 @@ describe("runTurn", () => {
     expect(result.stopReason).toBe("end_turn");
     expect(deltas).toEqual(["hello there"]);
     expect(ctx.messages).toHaveLength(2);
-    expect(ctx.usage).toEqual({ inputTokens: 10, outputTokens: 5, cachedInputTokens: 0 });
+    expect(ctx.usage).toEqual({
+      inputTokens: 10,
+      outputTokens: 5,
+      cachedInputTokens: 0,
+      cacheWriteTokens: 0,
+    });
   });
 
   test("sends prior turns on the next request", async () => {
@@ -213,5 +218,103 @@ describe("runTurn tool loop", () => {
 
     expect(result.toolCalls[0]?.result.isError).toBe(true);
     expect(result.toolCalls[0]?.result.content).toContain("No tools are available");
+  });
+});
+
+const hugeTool: AnyTool = {
+  name: "dump",
+  description: "Return a lot of text.",
+  schema: z.object({}),
+  async run() {
+    return { content: "x".repeat(30_000) };
+  },
+};
+
+describe("context management in the loop", () => {
+  test("clips oversized tool results before they enter history", async () => {
+    const ctx = new Context("system prompt");
+    const provider = new ScriptedProvider([
+      toolRound("call_1", "dump", {}),
+      finalRound("ok"),
+    ]);
+
+    await runTurn(ctx, "go", {
+      ...baseOptions,
+      provider,
+      tools: new ToolRegistry([hugeTool]),
+    });
+
+    const block = provider.requests[1]?.messages[2]?.content[0];
+    if (block?.type !== "tool_result") throw new Error("tool result missing");
+    expect(block.content).toContain("characters truncated");
+    expect(block.content.length).toBeLessThan(30_000);
+  });
+
+  test("compacts history before a request when it exceeds the budget", async () => {
+    const ctx = new Context("system prompt");
+    ctx.addUser("old ".repeat(200));
+    ctx.addAssistant([{ type: "text", text: "old reply" }]);
+
+    const provider = new ScriptedProvider([
+      [
+        { type: "text_delta", text: "- summary of the old turn" },
+        { type: "usage", inputTokens: 5, outputTokens: 2 },
+        { type: "done", stopReason: "end_turn" },
+      ],
+      finalRound("fresh answer"),
+    ]);
+
+    const infos: Array<{ before: number; after: number }> = [];
+    const result = await runTurn(ctx, "next", {
+      ...baseOptions,
+      provider,
+      compact: { limit: 100, keepTurns: 1 },
+      onCompaction: (info) => infos.push(info),
+    });
+
+    expect(result.text).toBe("fresh answer");
+    expect(result.iterations).toBe(1);
+    expect(infos).toHaveLength(1);
+    expect(infos[0]?.after).toBeLessThan(infos[0]?.before ?? 0);
+
+    const request = provider.requests[1];
+    const firstBlock = request?.messages[0]?.content[0];
+    if (firstBlock?.type !== "text") throw new Error("summary message missing");
+    expect(firstBlock.text).toContain("summary of the old turn");
+    expect(request?.messages[1]).toEqual({
+      role: "user",
+      content: [{ type: "text", text: "next" }],
+    });
+  });
+
+  test("keeps going when compaction fails", async () => {
+    const ctx = new Context("system prompt");
+    ctx.addUser("old ".repeat(200));
+    ctx.addAssistant([{ type: "text", text: "old reply" }]);
+
+    class FailingSummary implements Provider {
+      readonly id = "failing";
+      readonly requests: ProviderRequest[] = [];
+
+      async *stream(req: ProviderRequest): AsyncIterable<ProviderEvent> {
+        this.requests.push(req);
+        if (this.requests.length === 1) throw new Error("summary endpoint down");
+        yield { type: "text_delta", text: "still here" };
+        yield { type: "done", stopReason: "end_turn" };
+      }
+    }
+
+    const provider = new FailingSummary();
+    const warnings: string[] = [];
+    const result = await runTurn(ctx, "next", {
+      ...baseOptions,
+      provider,
+      compact: { limit: 100, keepTurns: 1 },
+      onWarning: (message) => warnings.push(message),
+    });
+
+    expect(result.text).toBe("still here");
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain("Could not compact");
   });
 });

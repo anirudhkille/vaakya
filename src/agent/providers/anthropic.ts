@@ -36,13 +36,31 @@ const toAnthropicBlock = (block: ContentBlock): Anthropic.ContentBlockParam[] =>
 };
 
 /** Flatten normalized history into Anthropic messages. */
-export const toAnthropicMessages = (messages: Message[]): Anthropic.MessageParam[] =>
-  messages
+export const toAnthropicMessages = (
+  messages: Message[],
+  cacheLast = false,
+): Anthropic.MessageParam[] => {
+  const out = messages
     .map((message) => ({
       role: message.role,
       content: message.content.flatMap(toAnthropicBlock),
     }))
     .filter((message) => message.content.length > 0);
+
+  // Extend the cache over the whole prefix: each turn re-reads what came before.
+  if (cacheLast) {
+    const block = out.at(-1)?.content.at(-1);
+    if (block && (block.type === "text" || block.type === "tool_use" || block.type === "tool_result")) {
+      block.cache_control = { type: "ephemeral" };
+    }
+  }
+  return out;
+};
+
+/** Cache the tool definitions and system prompt, which rarely change. */
+export const toAnthropicSystem = (system: string): Anthropic.TextBlockParam[] =>
+  system ? [{ type: "text", text: system, cache_control: { type: "ephemeral" } }] : [];
+
 
 export const toAnthropicTools = (specs: ToolSpec[]): Anthropic.Tool[] | undefined =>
   specs.length === 0
@@ -90,8 +108,8 @@ export class AnthropicProvider implements Provider {
     const stream = await this.client.messages.create(
       {
         model: req.model,
-        system: req.system,
-        messages: toAnthropicMessages(req.messages),
+        system: toAnthropicSystem(req.system),
+        messages: toAnthropicMessages(req.messages, true),
         max_tokens: req.maxTokens,
         stream: true,
         ...(tools ? { tools } : {}),
@@ -107,13 +125,15 @@ export class AnthropicProvider implements Provider {
       switch (event.type) {
         case "message_start": {
           const usage = event.message.usage;
+          const cached = usage.cache_read_input_tokens ?? 0;
+          const written = usage.cache_creation_input_tokens ?? 0;
           yield {
             type: "usage",
-            inputTokens: usage.input_tokens,
+            // Normalize: Anthropic reports cache reads separately from input tokens.
+            inputTokens: usage.input_tokens + cached,
             outputTokens: 0,
-            ...(usage.cache_read_input_tokens
-              ? { cachedInputTokens: usage.cache_read_input_tokens }
-              : {}),
+            ...(cached ? { cachedInputTokens: cached } : {}),
+            ...(written ? { cacheWriteTokens: written } : {}),
           };
           break;
         }
