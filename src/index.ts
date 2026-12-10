@@ -142,6 +142,8 @@ async function turn(input: string, options: ChatOptions): Promise<boolean> {
   let ok = true;
 
   let wroteText = false;
+  let announcedThinking = false;
+  const interactive = Boolean(stdout.isTTY);
   const note = (text: string) => {
     if (wroteText) {
       stdout.write("\n");
@@ -168,6 +170,13 @@ async function turn(input: string, options: ChatOptions): Promise<boolean> {
         wroteText = true;
         stdout.write(delta);
       },
+      onReasoning: () => {
+        // Reasoning models can think for many seconds before any visible text.
+        // Say so once, on a terminal, instead of looking stalled.
+        if (announcedThinking || wroteText || !interactive) return;
+        announcedThinking = true;
+        stdout.write(`\r\x1b[2K${dim("thinking…")}\n`);
+      },
       onToolStart: ({ name, input }) => {
         if (wroteText) {
           stdout.write("\n");
@@ -192,7 +201,17 @@ async function turn(input: string, options: ChatOptions): Promise<boolean> {
       ok = false;
     }
     if (result.stopReason === "max_tokens") {
-      console.error(dim("(response hit the max token limit)"));
+      if (result.text.trim()) {
+        console.error(dim("(response hit the max token limit)"));
+      } else {
+        console.error(
+          red(
+            `The model spent its entire ${config.maxTokens}-token budget on reasoning before writing any text. ` +
+              "Raise --max-tokens or choose a model without a reasoning pass.",
+          ),
+        );
+        ok = false;
+      }
     }
 
     const delta = subtractUsage(ctx.usage, usageBefore);

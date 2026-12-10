@@ -1,7 +1,16 @@
 import { describe, expect, test } from "bun:test";
-import type { Message, ToolSpec } from "../src/agent/provider";
-import { toAnthropicMessages, toAnthropicSystem, toAnthropicTools } from "../src/agent/providers/anthropic";
-import { toChatMessages, toChatTools } from "../src/agent/providers/openai";
+import type { Message, ProviderEvent, ProviderRequest, ToolSpec } from "../src/agent/provider";
+import {
+  AnthropicProvider,
+  toAnthropicMessages,
+  toAnthropicSystem,
+  toAnthropicTools,
+} from "../src/agent/providers/anthropic";
+import {
+  OpenAIProvider,
+  toChatMessages,
+  toChatTools,
+} from "../src/agent/providers/openai";
 
 const history: Message[] = [
   { role: "user", content: [{ type: "text", text: "read a.txt" }] },
@@ -146,5 +155,87 @@ describe("anthropic adapter mapping", () => {
       cache_control: { type: "ephemeral" },
     });
     expect(cached[0]?.content.at(-1)).not.toHaveProperty("cache_control");
+  });
+});
+
+const request = (model: string): ProviderRequest => ({
+  model,
+  system: "system",
+  messages: [{ role: "user", content: [{ type: "text", text: "hi" }] }],
+  tools: [],
+  maxTokens: 64,
+  signal: new AbortController().signal,
+});
+
+const collect = async (provider: { stream(req: ProviderRequest): AsyncIterable<ProviderEvent> }, model: string) => {
+  const events: ProviderEvent[] = [];
+  for await (const event of provider.stream(request(model))) events.push(event);
+  return events;
+};
+
+describe("streaming reasoning deltas", () => {
+  test("openai adapters forward reasoning_content without mixing it into the reply", async () => {
+    const provider = new OpenAIProvider({
+      provider: "openai",
+      model: "gpt-4.1",
+      apiKey: "test",
+      maxTokens: 64,
+      sessionId: "ses_test",
+    });
+    // Stub the SDK client: only the streaming shape matters here.
+    (provider as unknown as { client: unknown }).client = {
+      chat: {
+        completions: {
+          create: async () =>
+            (async function* () {
+              yield { choices: [{ delta: { reasoning_content: "pondering " } }] };
+              yield { choices: [{ delta: { reasoning_content: "hard" } }] };
+              yield { choices: [{ delta: { content: "four" }, finish_reason: "stop" }] };
+            })(),
+        },
+      },
+    };
+
+    expect(await collect(provider, "gpt-4.1")).toEqual([
+      { type: "reasoning_delta", text: "pondering " },
+      { type: "reasoning_delta", text: "hard" },
+      { type: "text_delta", text: "four" },
+      { type: "done", stopReason: "end_turn" },
+    ]);
+  });
+
+  test("anthropic adapters map thinking_delta to reasoning events", async () => {
+    const provider = new AnthropicProvider({
+      provider: "anthropic",
+      model: "claude-sonnet-4-5",
+      apiKey: "test",
+      maxTokens: 64,
+      sessionId: "ses_test",
+    });
+    (provider as unknown as { client: unknown }).client = {
+      messages: {
+        create: async () =>
+          (async function* () {
+            yield {
+              type: "content_block_delta",
+              index: 0,
+              delta: { type: "thinking_delta", thinking: "let me think" },
+            };
+            yield {
+              type: "content_block_delta",
+              index: 1,
+              delta: { type: "text_delta", text: "four" },
+            };
+            yield { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 2 } };
+          })(),
+      },
+    };
+
+    expect(await collect(provider, "claude-sonnet-4-5")).toEqual([
+      { type: "reasoning_delta", text: "let me think" },
+      { type: "text_delta", text: "four" },
+      { type: "usage", inputTokens: 0, outputTokens: 2 },
+      { type: "done", stopReason: "end_turn" },
+    ]);
   });
 });

@@ -33,6 +33,11 @@ export interface TurnOptions {
   compact?: CompactionLimits;
   /** Called for each streamed text delta. Rendering belongs to the UI layer. */
   onText?: (delta: string) => void;
+  /**
+   * Called when the model streams internal reasoning. Never stored as reply
+   * text; exists so the UI can show that work is happening during a long think.
+   */
+  onReasoning?: (delta: string) => void;
   onToolStart?: (call: { id: string; name: string; input: unknown }) => void;
   onToolEnd?: (call: ToolCallRecord) => void;
   onCompaction?: (info: CompactionInfo) => void;
@@ -85,6 +90,9 @@ async function streamRound(
       case "text_delta":
         text += event.text;
         options.onText?.(event.text);
+        break;
+      case "reasoning_delta":
+        options.onReasoning?.(event.text);
         break;
       case "usage":
         ctx.recordUsage(event);

@@ -152,6 +152,9 @@ export class AnthropicProvider implements Provider {
         case "content_block_delta": {
           if (event.delta.type === "text_delta") {
             yield { type: "text_delta", text: event.delta.text };
+          } else if (event.delta.type === "thinking_delta") {
+            // Extended thinking streams progress that is not part of the reply.
+            yield { type: "reasoning_delta", text: event.delta.thinking };
           } else if (event.delta.type === "input_json_delta") {
             const call = pending.get(event.index);
             if (call) call.json += event.delta.partial_json;

@@ -114,12 +114,12 @@ export class OpenAIProvider implements Provider {
   async *stream(req: ProviderRequest): AsyncIterable<ProviderEvent> {
     const tools = toChatTools(req.tools);
     // o-series models reject max_tokens and require max_completion_tokens.
-    const reasoning = /^o\d/.test(req.model);
+    const usesMaxCompletion = /^o\d/.test(req.model);
     const stream = await this.client.chat.completions.create(
       {
         model: req.model,
         messages: toChatMessages(req.system, req.messages),
-        ...(reasoning
+        ...(usesMaxCompletion
           ? { max_completion_tokens: req.maxTokens }
           : { max_tokens: req.maxTokens }),
         stream: true,
@@ -150,6 +150,15 @@ export class OpenAIProvider implements Provider {
       const text = choice.delta?.content;
       if (text) {
         yield { type: "text_delta", text };
+      }
+
+      // Reasoning models (DeepSeek, some gateways) stream a separate
+      // `reasoning_content` that is progress, not part of the reply.
+      const reasoningText = (
+        choice.delta as { reasoning_content?: unknown } | undefined
+      )?.reasoning_content;
+      if (typeof reasoningText === "string" && reasoningText.length > 0) {
+        yield { type: "reasoning_delta", text: reasoningText };
       }
 
       // Tool calls arrive as fragments keyed by index; ids/names come once.

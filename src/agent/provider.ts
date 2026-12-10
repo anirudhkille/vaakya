@@ -57,6 +57,12 @@ export interface Usage {
 
 export type ProviderEvent =
   | { type: "text_delta"; text: string }
+  /**
+   * Model-internal reasoning that is not part of the reply (DeepSeek
+   * `reasoning_content`, Anthropic extended thinking). UI may show it as an
+   * activity signal; it must never be stored as assistant text.
+   */
+  | { type: "reasoning_delta"; text: string }
   | { type: "tool_use"; id: string; name: string; input: unknown }
   | ({ type: "usage" } & Usage)
   | { type: "done"; stopReason: StopReason };

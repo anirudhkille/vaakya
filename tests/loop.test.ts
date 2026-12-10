@@ -51,6 +51,31 @@ describe("runTurn", () => {
     });
   });
 
+  test("reports reasoning without storing it as reply text", async () => {
+    const ctx = new Context("system prompt");
+    const provider: Provider = {
+      id: "fake",
+      async *stream() {
+        yield { type: "reasoning_delta", text: "thinking" };
+        yield { type: "text_delta", text: "answer" };
+        yield { type: "done", stopReason: "end_turn" };
+      },
+    };
+    const reasoning: string[] = [];
+
+    const result = await runTurn(ctx, "q", {
+      provider,
+      model: "test-model",
+      maxTokens: 64,
+      signal: new AbortController().signal,
+      onReasoning: (delta) => reasoning.push(delta),
+    });
+
+    expect(reasoning).toEqual(["thinking"]);
+    expect(result.text).toBe("answer");
+    expect(ctx.messages[1]?.content).toEqual([{ type: "text", text: "answer" }]);
+  });
+
   test("sends prior turns on the next request", async () => {
     const ctx = new Context("system prompt");
     const provider = new FakeProvider("reply");

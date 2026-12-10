@@ -86,6 +86,12 @@ failing. Tool output beyond 24k characters is clipped head-and-tail, and both
 adapters send cache hints (Anthropic `cache_control`, OpenAI `prompt_cache_key`)
 so repeated prefixes bill at the cached rate.
 
+Reasoning models (DeepSeek's `reasoning_content`, Anthropic extended thinking)
+stream their thinking separately. On a terminal that shows as a dim `thinking…`
+line instead of a silent pause, the reasoning is never mixed into the reply, and
+if a model exhausts its whole output budget before writing text the turn fails
+with a clear message rather than an empty answer.
+
 | Flag | Meaning |
 | --- | --- |
 | `-p, --provider <name>` | `anthropic`, `openai`, or `openai-compatible` |
